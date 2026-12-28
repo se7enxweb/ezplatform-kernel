@@ -49,6 +49,10 @@ final class CoreInstallerSqliteTest extends TestCase
             $connection->insert($table, ['id' => 1, 'version' => 1] + $values);
             $connection->insert($table, ['id' => 1, 'version' => 2] + $values);
             self::assertSame(2, (int)$connection->fetchOne("SELECT COUNT(*) FROM $table WHERE id = 1"));
+
+            // Exponential up to 6.0.14 numbers a row after the insert
+            $connection->insert($table, ['version' => 1] + $values);
+            self::assertSame(1, $connection->executeStatement("UPDATE $table SET id = 2 WHERE rowid = last_insert_rowid()"));
         }
     }
 }

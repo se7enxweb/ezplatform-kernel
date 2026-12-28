@@ -21,6 +21,8 @@ The command lists the tables that have a wrong key. It changes nothing.
 2. It writes a copy of the database next to it, named `<database>.before-key-repair-<date>-<time>`, and compares every row
    of the copy with the database. `--copy=<file>` names another place. An existing file is never overwritten.
 3. It rebuilds the tables in one transaction. Columns, indexes, triggers and rows stay the same.
+   Only the column `id` is no longer mandatory, as in Exponential's own schema: Exponential up to 6.0.14 stores a row first
+   and numbers it right after that.
 4. It compares the structure, the number of rows and the contents of every table with the state before, and runs SQLite's
    integrity check and foreign key check. If anything differs, or the computer loses power, the database stays as it was.
 

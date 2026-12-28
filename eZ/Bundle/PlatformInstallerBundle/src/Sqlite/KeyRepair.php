@@ -289,8 +289,7 @@ final class KeyRepair
         $create = $this->widenKey(
             (string)$this->connection->fetchOne("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", [$table]),
             $this->quote($new),
-            $declared,
-            (bool)(int)$columns[array_search($actual[0], array_column($columns, 'name'), true)]['notnull']
+            $declared
         );
         if ($create === null) {
             throw $refuse('its definition has an unexpected form');
@@ -319,9 +318,12 @@ final class KeyRepair
     /**
      * The definition of the table under another name, with the wider key; everything else stays as it is.
      *
+     * The old key column is not mandatory any more: Exponential up to 6.0.14 inserts a row without its id and numbers it
+     * right after that. SQLite numbers rows itself only if the id is the whole key.
+     *
      * @param string[] $key
      */
-    private function widenKey(string $sql, string $name, array $key, bool $notNull): ?string
+    private function widenKey(string $sql, string $name, array $key): ?string
     {
         // same length, without the contents of strings, quoted names and comments
         $plain = (string)preg_replace_callback(
@@ -335,13 +337,13 @@ final class KeyRepair
         if ($end === false
             || !preg_match('/^\s*CREATE\s+TABLE\s+(\w+)\s*\(/i', $plain, $table, PREG_OFFSET_CAPTURE)
             || preg_match_all('/\bPRIMARY\s+KEY\b/i', $plain) !== 1
-            || !preg_match('/\s+PRIMARY\s+KEY(?:\s+ASC)?(?:\s+AUTOINCREMENT)?(?=\s*,|\s*\)|\s+NOT\s+NULL\b)/i', $plain, $primary, PREG_OFFSET_CAPTURE)
+            || !preg_match('/\s+PRIMARY\s+KEY(?:\s+ASC)?(?:\s+AUTOINCREMENT)?(?:\s+NOT\s+NULL)?(?=\s*,|\s*\))/i', $plain, $primary, PREG_OFFSET_CAPTURE)
         ) {
             return null;
         }
 
         $sql = substr_replace($sql, ', PRIMARY KEY (' . implode(', ', array_map([$this, 'quote'], $key)) . ')', $end, 0);
-        $sql = substr_replace($sql, $notNull ? '' : ' NOT NULL', $primary[0][1], strlen($primary[0][0]));
+        $sql = substr_replace($sql, '', $primary[0][1], strlen($primary[0][0]));
 
         return substr_replace($sql, $name, $table[1][1], strlen($table[1][0]));
     }
@@ -372,6 +374,8 @@ final class KeyRepair
         foreach ($tables as $table) {
             $columns = $names = [];
             foreach ($read('PRAGMA table_xinfo(' . $this->quote($table) . ')') as [, $name, $type, $notNull, $default]) {
+                // see widenKey()
+                $notNull = ($repaired[$table] ?? null) === $name ? '' : $notNull;
                 $names[] = "$name $type $notNull $default";
                 $columns[] = 'typeof(' . $this->quote($name) . ')';
                 $columns[] = 'hex(' . $this->quote($name) . ')';

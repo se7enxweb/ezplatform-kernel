@@ -101,6 +101,8 @@ final class RepairSqliteKeysCommandTest extends TestCase
         $connection->insert('ezcontentobject_attribute', ['id' => 3, 'version' => 9]);
         self::assertSame(1, (int)$connection->fetchOne('SELECT COUNT(*) FROM seen'));
 
+        $this->assertRowCanBeNumberedAfterTheInsert($connection);
+
         $copies = glob($this->path . '.before-key-repair-*');
         self::assertCount(1, $copies);
         self::assertSame(0640, fileperms($copies[0]) & 0777);
@@ -244,6 +246,18 @@ final class RepairSqliteKeysCommandTest extends TestCase
         $connection = TestDatabase::connect($this->path);
         self::assertSame(self::CORRECT, TestDatabase::keys($connection));
         self::assertSame($rows, TestDatabase::rows($connection));
+    }
+
+    /**
+     * As Exponential up to 6.0.14 stores a new row.
+     */
+    private function assertRowCanBeNumberedAfterTheInsert(Connection $connection): void
+    {
+        $connection->insert('ezcontentobject_attribute', ['version' => 1, 'contentobject_id' => 77]);
+        $connection->executeStatement(
+            'UPDATE ezcontentobject_attribute SET id = (SELECT MAX(id) FROM ezcontentobject_attribute) + 1 WHERE rowid = last_insert_rowid()'
+        );
+        self::assertSame(151, (int)$connection->fetchOne('SELECT id FROM ezcontentobject_attribute WHERE contentobject_id = 77'));
     }
 
     private function runCommand(array $input): CommandTester
