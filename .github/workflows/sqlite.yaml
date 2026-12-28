@@ -1,0 +1,109 @@
+name: SQLite installation
+
+# Installs a complete project of line 3.x on SQLite and edits content, a content type and a translation: once with this
+# kernel from the start, once with a database that the released kernel 1.3.49 has installed and this kernel repairs.
+
+on:
+    push:
+        branches:
+            - 1.3.x
+    pull_request: ~
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    install:
+        name: PHP ${{ matrix.php }}, ${{ matrix.database }} database
+        runs-on: ubuntu-latest
+        timeout-minutes: 40
+        strategy:
+            fail-fast: false
+            matrix:
+                php: ['8.1', '8.5']
+                database: [new, existing]
+        env:
+            APP_ENV: dev
+            SERVER_ENVIRONMENT: dev
+            COMPOSER_NO_INTERACTION: '1'
+        defaults:
+            run:
+                working-directory: project
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  path: kernel
+
+            - uses: actions/checkout@v4
+              with:
+                  repository: se7enxweb/exponential-platform-legacy
+                  # the last state whose own seed data does not repair the keys
+                  ref: 2c2b0e6be22f8bc280c2854de72b19055803e261
+                  path: project
+
+            - uses: shivammathur/setup-php@v2
+              with:
+                  php-version: ${{ matrix.php }}
+                  extensions: gd, curl, intl, xsl, xml, mbstring, ctype, iconv, zip, pdo_mysql, mysqli, pdo_pgsql, pgsql, pdo_sqlite, sqlite3, posix
+                  ini-values: memory_limit=-1, date.timezone=UTC
+                  coverage: none
+                  tools: composer
+
+            - name: Kernel for the installation
+              run: |
+                  jq -n --arg url "$GITHUB_WORKSPACE/kernel" '{type: "path", url: $url, options: {symlink: false, versions: {"se7enxweb/ezplatform-kernel": "1.3.49.1"}}}' > ../kernel.json
+                  if [ "${{ matrix.database }}" = new ]; then
+                      composer config repositories.kernel "$(cat ../kernel.json)"
+                      composer require --no-update se7enxweb/ezplatform-kernel:1.3.49.1
+                  else
+                      composer require --no-update se7enxweb/ezplatform-kernel:1.3.49
+                  fi
+
+            - name: Install the project
+              run: |
+                  { echo 'DATABASE_URL="sqlite:///%kernel.project_dir%/var/data_dev.db"'; echo "APP_SECRET=$(php -r 'echo bin2hex(random_bytes(16));')"; } >> .env.local
+                  composer install --no-progress
+                  composer show se7enxweb/ezplatform-kernel | grep -E '^versions'
+                  php bin/console exponential:install exponential-oss --no-interaction
+
+            - name: The released kernel cannot edit content
+              if: matrix.database == 'existing'
+              run: |
+                  ! php ../kernel/tests/sqlite/edit_content.php > ../before.txt
+                  cat ../before.txt
+                  grep -q '^ok .*article created' ../before.txt
+                  grep -q 'UNIQUE constraint failed: ezcontentobject_attribute.id' ../before.txt
+
+            - name: Repair the existing database
+              if: matrix.database == 'existing'
+              run: |
+                  composer config repositories.kernel "$(cat ../kernel.json)"
+                  composer require --no-progress --update-with-dependencies se7enxweb/ezplatform-kernel:1.3.49.1
+                  sqlite3 var/data_dev.db .dump > ../dump-before.sql
+                  php bin/console exponential:sqlite:repair-keys | tee ../show.txt
+                  test "$(grep -c 'declared (id, version)' ../show.txt)" = 3
+                  sqlite3 var/data_dev.db .dump | cmp - ../dump-before.sql
+                  php bin/console exponential:sqlite:repair-keys --apply
+                  php bin/console exponential:sqlite:repair-keys --apply | grep 'nothing to repair'
+                  test "$(ls var/data_dev.db.before-key-repair-* | wc -l)" = 1
+                  # every row is the same as before
+                  grep '^INSERT' ../dump-before.sql | grep -v sqlite_sequence | sort > ../rows-before.txt
+                  sqlite3 var/data_dev.db .dump | grep '^INSERT' | grep -v sqlite_sequence | sort | cmp - ../rows-before.txt
+                  wc -l < ../rows-before.txt
+
+            - name: Edit an article, a content type and a translation
+              run: php ../kernel/tests/sqlite/edit_content.php
+
+            - name: Nothing to repair
+              run: php bin/console exponential:sqlite:repair-keys | grep 'nothing to repair'
+
+            - name: Tests of the installer and the command
+              run: |
+                  cat > ../bootstrap.php <<'PHP'
+                  <?php
+                  $loader = require getcwd() . '/vendor/autoload.php';
+                  $loader->addPsr4('EzSystems\\PlatformInstallerBundleTests\\', dirname(getcwd()) . '/kernel/eZ/Bundle/PlatformInstallerBundle/tests');
+                  PHP
+                  vendor/bin/phpunit --no-configuration --bootstrap ../bootstrap.php ../kernel/eZ/Bundle/PlatformInstallerBundle/tests/Installer
+                  vendor/bin/phpunit --no-configuration --bootstrap ../bootstrap.php ../kernel/eZ/Bundle/PlatformInstallerBundle/tests/Command
