@@ -1,0 +1,54 @@
+<?php
+
+/**
+ * @copyright Copyright (C) Ibexa AS. All rights reserved.
+ * @license For full copyright and license information view LICENSE file distributed with this source code.
+ */
+declare(strict_types=1);
+
+namespace EzSystems\PlatformInstallerBundleTests\Installer;
+
+use EzSystems\PlatformInstallerBundle\Installer\CoreInstaller;
+use EzSystems\PlatformInstallerBundleTests\Sqlite\TestDatabase;
+use PHPUnit\Framework\TestCase;
+use Symfony\Component\Console\Output\NullOutput;
+
+final class CoreInstallerSqliteTest extends TestCase
+{
+    /**
+     * The connection has Doctrine's own platform, as in a project without a platform service.
+     */
+    public function testEveryTableHasTheDeclaredKey(): void
+    {
+        $connection = TestDatabase::connect(':memory:');
+        $installer = new CoreInstaller($connection, TestDatabase::schemaBuilder());
+        $installer->setOutput(new NullOutput());
+        $installer->importSchema();
+        $installer->importSchema(); // over an existing database
+
+        $declared = $actual = [];
+        foreach (TestDatabase::schemaBuilder()->buildSchema()->getTables() as $table) {
+            $name = $table->getName();
+            $declared[$name] = $table->hasPrimaryKey() ? $table->getPrimaryKeyColumns() : [];
+            $actual[$name] = $connection->fetchFirstColumn("SELECT name FROM pragma_table_info('$name') WHERE pk > 0 ORDER BY pk");
+        }
+
+        self::assertNotEmpty($declared);
+        self::assertSame($declared, $actual);
+    }
+
+    public function testSecondVersionOfARowCanBeStored(): void
+    {
+        $connection = TestDatabase::connect(':memory:');
+        $installer = new CoreInstaller($connection, TestDatabase::schemaBuilder());
+        $installer->setOutput(new NullOutput());
+        $installer->importSchema();
+
+        foreach (TestDatabase::TABLES as $table) {
+            $values = $table === 'ezcontentclass_attribute' ? ['serialized_name_list' => ''] : [];
+            $connection->insert($table, ['id' => 1, 'version' => 1] + $values);
+            $connection->insert($table, ['id' => 1, 'version' => 2] + $values);
+            self::assertSame(2, (int)$connection->fetchOne("SELECT COUNT(*) FROM $table WHERE id = 1"));
+        }
+    }
+}

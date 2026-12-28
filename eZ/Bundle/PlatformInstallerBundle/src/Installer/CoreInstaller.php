@@ -10,8 +10,10 @@ namespace EzSystems\PlatformInstallerBundle\Installer;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
+use Doctrine\DBAL\Platforms\SqlitePlatform;
 use Doctrine\DBAL\Schema\Schema;
 use EzSystems\DoctrineSchema\API\Builder\SchemaBuilder;
+use EzSystems\DoctrineSchema\Database\DbPlatform\SqliteDbPlatform;
 use Symfony\Component\Console\Helper\ProgressBar;
 
 /**
@@ -48,6 +50,11 @@ class CoreInstaller extends DbBasedInstaller implements Installer
         // note: schema is built using Schema Builder event-driven API
         $schema = $this->schemaBuilder->buildSchema();
         $databasePlatform = $this->db->getDatabasePlatform();
+        // Doctrine's own SQLite platform makes an auto-incremented column the only key of its table, also where the
+        // schema declares the key (id, version): then a second version of the same row cannot be stored.
+        if ($databasePlatform instanceof SqlitePlatform && !($databasePlatform instanceof SqliteDbPlatform)) {
+            $databasePlatform = new SqliteDbPlatform();
+        }
         $queries = array_merge(
             $this->getDropSqlStatementsForExistingSchema($schema, $databasePlatform),
             // generate schema DDL queries
