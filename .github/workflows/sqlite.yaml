@@ -2,6 +2,7 @@ name: SQLite installation
 
 # Installs a complete project of line 3.x on SQLite and edits content, a content type and a translation: once with this
 # kernel from the start, once with a database that the released kernel 1.3.49 has installed and this kernel repairs.
+# Two processes create content at the same time, and Exponential 6.0.14 creates content in the same database.
 
 on:
     push:
@@ -60,11 +61,15 @@ jobs:
                       composer require --no-update se7enxweb/ezplatform-kernel:1.3.49
                   fi
 
+            - name: The oldest Exponential that has to work with it
+              run: composer require --no-update se7enxweb/exponential:6.0.14
+
             - name: Install the project
               run: |
                   { echo 'DATABASE_URL="sqlite:///%kernel.project_dir%/var/data_dev.db"'; echo "APP_SECRET=$(php -r 'echo bin2hex(random_bytes(16));')"; } >> .env.local
                   composer install --no-progress
                   composer show se7enxweb/ezplatform-kernel | grep -E '^versions'
+                  composer show se7enxweb/exponential | grep -E '^versions.* v?6\.0\.14'
                   php bin/console exponential:install exponential-oss --no-interaction
 
             - name: The released kernel cannot edit content
@@ -91,6 +96,23 @@ jobs:
                   grep '^INSERT' ../dump-before.sql | grep -v sqlite_sequence | sort > ../rows-before.txt
                   sqlite3 var/data_dev.db .dump | grep '^INSERT' | grep -v sqlite_sequence | sort | cmp - ../rows-before.txt
                   wc -l < ../rows-before.txt
+
+            - name: Two processes create content and content types at once
+              run: |
+                  start=$(php -r 'echo microtime(true) + 10;')
+                  php ../kernel/tests/sqlite/edit_content.php create a 25 "$start" & a=$!
+                  php ../kernel/tests/sqlite/edit_content.php create b 25 "$start" & b=$!
+                  wait $a; wait $b
+                  test "$(sqlite3 var/data_dev.db "SELECT COUNT(DISTINCT a.id) FROM ezcontentobject o JOIN ezcontentobject_attribute a ON a.contentobject_id = o.id AND a.data_text = replace(o.remote_id, 'parallel_', 'Text of ') WHERE o.remote_id LIKE 'parallel_%'")" = 50
+
+            - name: Exponential 6.0.14 creates content in the same database
+              run: |
+                  for i in 1 2; do
+                      php bin/console --siteaccess=legacy_admin ezpublish:legacy:script ../tests/DualKernel/legacy_content.php --dk-mode=write --dk-remote-id="legacy-$i" --dk-name="Written by Exponential $i" | tee ../legacy.txt
+                      grep -q '^PASS' ../legacy.txt
+                      php bin/console cache:pool:clear cache.global_clearer > /dev/null
+                      php tests/DualKernel/symfony_content.php read "legacy-$i" "Written by Exponential $i"
+                  done
 
             - name: Edit an article, a content type and a translation
               run: php ../kernel/tests/sqlite/edit_content.php
