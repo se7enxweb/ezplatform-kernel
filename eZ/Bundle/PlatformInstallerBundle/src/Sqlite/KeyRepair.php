@@ -16,10 +16,13 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Finds and rebuilds SQLite tables whose key has fewer columns than the schema declares.
+ * Finds and rebuilds SQLite tables that are declared with a key of several columns, one of them numbered, and have one
+ * of two faults:
  *
- * Installations made with Doctrine's own SQLite platform have "id" as the only key of tables declared with the key
- * (id, version), so no second version of a row can be stored: content and content types cannot be edited.
+ * - Their key is the "id" alone, from an installation with Doctrine's own SQLite platform. No second version of a row can
+ *   be stored, so content and content types cannot be edited.
+ * - Their "id" is mandatory. Exponential up to 6.0.14 inserts a row without its id and numbers it right after that, as its
+ *   own schema allows. SQLite numbers rows itself only if the id is the whole key, so these inserts fail.
  */
 final class KeyRepair
 {
@@ -48,27 +51,42 @@ final class KeyRepair
     /**
      * Changes nothing.
      *
-     * @return array<string, array{actual: string[], declared: string[], rows: int}> by table name
+     * @return array<string, array{actual: string[], declared: string[], mandatory: string|null, rows: int}> by table
+     *         name; "mandatory" is the numbered column if it is mandatory without need
      */
-    public function findWrongKeys(): array
+    public function findWrongTables(): array
     {
         $wrong = [];
         foreach ($this->schemaBuilder->buildSchema()->getTables() as $table) {
-            $declared = $table->hasPrimaryKey() ? $table->getPrimaryKeyColumns() : [];
+            $primaryKey = $table->hasPrimaryKey() ? $table->getPrimaryKey() : null;
+            $declared = $primaryKey === null ? [] : $primaryKey->getColumns();
             if (count($declared) < 2) {
                 continue;
             }
 
             $name = $table->getName();
             $columns = $this->getColumns($name);
+            if ($columns === []) {
+                continue;
+            }
             $actual = $this->getKey($columns);
-            if ($columns === [] || $actual === $declared) {
+            $mandatory = null;
+            foreach ($columns as $column) {
+                if ((int)$column['notnull'] === 1
+                    && $table->hasColumn($column['name'])
+                    && $table->getColumn($column['name'])->getAutoincrement()
+                ) {
+                    $mandatory = (string)$column['name'];
+                }
+            }
+            if ($actual === $declared && $mandatory === null) {
                 continue;
             }
 
             $wrong[$name] = [
                 'actual' => $actual,
-                'declared' => array_values($declared),
+                'declared' => $declared,
+                'mandatory' => $mandatory,
                 'rows' => (int)$this->connection->fetchOne('SELECT COUNT(*) FROM ' . $this->quote($name)),
             ];
         }
@@ -123,7 +141,7 @@ final class KeyRepair
             // changes nothing, but from here on nobody else can write
             $this->connection->executeStatement('DELETE FROM ezcontentobject WHERE 0');
 
-            $wrong = $this->findWrongKeys();
+            $wrong = $this->findWrongTables();
             if ($wrong === []) {
                 $this->connection->rollBack();
 
@@ -132,35 +150,29 @@ final class KeyRepair
 
             $statements = [];
             foreach ($wrong as $table => $keys) {
-                $statements[$table] = $this->getRebuildStatements($table, $keys['actual'], $keys['declared']);
+                $statements[$table] = $this->getRebuildStatements($table, $keys['actual'], $keys['declared'], $keys['mandatory']);
             }
-            $tables = array_map(
-                static function (array $keys): string {
-                    return $keys['actual'][0];
-                },
-                $wrong
-            );
 
             $integrity = $this->checkIntegrity();
             if ($integrity !== 'ok') {
                 throw new RuntimeException("The database is damaged, this command cannot repair that: $integrity");
             }
             $foreignKeysBefore = $this->checkForeignKeys();
-            $before = $this->describe($this->getReader($this->connection), $tables);
+            $before = $this->describe($this->getReader($this->connection), $wrong);
 
-            $copyPath = $this->writeCopy($path, $copyPath, $before, $tables);
+            $copyPath = $this->writeCopy($path, $copyPath, $before, $wrong);
             $progress("Copy written and compared with the database: $copyPath");
 
             foreach ($statements as $table => $rebuild) {
                 foreach ($rebuild as $statement) {
                     $this->connection->executeStatement($statement);
                 }
-                $progress(sprintf('%s: %d rows, key (%s)', $table, $wrong[$table]['rows'], implode(', ', $wrong[$table]['declared'])));
+                $progress(sprintf('%s: %d rows, key (%s), id optional', $table, $wrong[$table]['rows'], implode(', ', $wrong[$table]['declared'])));
             }
 
-            $this->assertSame($before, $this->describe($this->getReader($this->connection), $tables), 'after the repair');
-            if (array_intersect_key($this->findWrongKeys(), $wrong) !== []) {
-                throw new RuntimeException('The keys are still wrong after the repair.');
+            $this->assertSame($before, $this->describe($this->getReader($this->connection), $wrong), 'after the repair');
+            if (array_intersect_key($this->findWrongTables(), $wrong) !== []) {
+                throw new RuntimeException('The tables are still wrong after the repair.');
             }
             $integrity = $this->checkIntegrity();
             if ($integrity !== 'ok') {
@@ -199,9 +211,9 @@ final class KeyRepair
 
     /**
      * @param array<string, string> $expected
-     * @param array<string, string> $tables the tables to repair, with the only column of their present key
+     * @param array<string, array<string, mixed>> $wrong {@see findWrongTables()}
      */
-    private function writeCopy(string $path, ?string $copyPath, array $expected, array $tables): string
+    private function writeCopy(string $path, ?string $copyPath, array $expected, array $wrong): string
     {
         $copyPath = $copyPath ?? sprintf('%s.before-key-repair-%s', $path, date('Ymd-His'));
         // the copy holds the same data as the database: never readable by more users, not even while it is written
@@ -232,7 +244,7 @@ final class KeyRepair
                         yield $row;
                     }
                 },
-                $tables
+                $wrong
             ),
             "in the copy $copyPath"
         );
@@ -264,15 +276,15 @@ final class KeyRepair
      *
      * @return string[]
      */
-    private function getRebuildStatements(string $table, array $actual, array $declared): array
+    private function getRebuildStatements(string $table, array $actual, array $declared, ?string $mandatory): array
     {
         $refuse = static function (string $reason) use ($table): RuntimeException {
             return new RuntimeException("Table $table cannot be repaired by this command: $reason. Nothing was changed.");
         };
 
         // rows that are unique by some columns are unique by these and more columns as well
-        if (count($actual) !== 1 || array_diff($actual, $declared) !== []) {
-            throw $refuse('its key is not one column of the declared key');
+        if ($actual !== $declared && (count($actual) !== 1 || array_diff($actual, $declared) !== [])) {
+            throw $refuse('its key is neither the declared key nor one column of it');
         }
 
         $columns = $this->getColumns($table);
@@ -280,16 +292,17 @@ final class KeyRepair
             if ((int)$column['hidden'] !== 0) {
                 throw $refuse("column {$column['name']} is a generated column");
             }
-            if (in_array($column['name'], $declared, true) && $column['name'] !== $actual[0] && !(int)$column['notnull']) {
+            if (in_array($column['name'], array_diff($declared, $actual), true) && !(int)$column['notnull']) {
                 throw $refuse("column {$column['name']} may be empty");
             }
         }
 
         $new = $table . self::NEW_TABLE_SUFFIX;
-        $create = $this->widenKey(
+        $create = $this->getNewDefinition(
             (string)$this->connection->fetchOne("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", [$table]),
             $this->quote($new),
-            $declared
+            $actual === $declared ? null : $declared,
+            $mandatory ?? $actual[0]
         );
         if ($create === null) {
             throw $refuse('its definition has an unexpected form');
@@ -298,7 +311,7 @@ final class KeyRepair
         $list = implode(', ', array_map([$this, 'quote'], array_column($columns, 'name')));
         $statements = [
             $create,
-            sprintf('INSERT INTO %s (%s) SELECT %s FROM %s ORDER BY %s', $this->quote($new), $list, $list, $this->quote($table), $this->quote($actual[0])),
+            sprintf('INSERT INTO %s (%s) SELECT %s FROM %s ORDER BY %s', $this->quote($new), $list, $list, $this->quote($table), implode(', ', array_map([$this, 'quote'], $actual))),
             'DROP TABLE ' . $this->quote($table),
             sprintf('ALTER TABLE %s RENAME TO %s', $this->quote($new), $this->quote($table)),
         ];
@@ -316,14 +329,12 @@ final class KeyRepair
     }
 
     /**
-     * The definition of the table under another name, with the wider key; everything else stays as it is.
+     * The definition of the table under another name, with an optional id and, if given, with a wider key. Everything else
+     * stays as it is.
      *
-     * The old key column is not mandatory any more: Exponential up to 6.0.14 inserts a row without its id and numbers it
-     * right after that. SQLite numbers rows itself only if the id is the whole key.
-     *
-     * @param string[] $key
+     * @param string[]|null $key null if the key stays as it is
      */
-    private function widenKey(string $sql, string $name, array $key): ?string
+    private function getNewDefinition(string $sql, string $name, ?array $key, string $id): ?string
     {
         // same length, without the contents of strings, quoted names and comments
         $plain = (string)preg_replace_callback(
@@ -337,13 +348,41 @@ final class KeyRepair
         if ($end === false
             || !preg_match('/^\s*CREATE\s+TABLE\s+(\w+)\s*\(/i', $plain, $table, PREG_OFFSET_CAPTURE)
             || preg_match_all('/\bPRIMARY\s+KEY\b/i', $plain) !== 1
-            || !preg_match('/\s+PRIMARY\s+KEY(?:\s+ASC)?(?:\s+AUTOINCREMENT)?(?:\s+NOT\s+NULL)?(?=\s*,|\s*\))/i', $plain, $primary, PREG_OFFSET_CAPTURE)
         ) {
             return null;
         }
 
-        $sql = substr_replace($sql, ', PRIMARY KEY (' . implode(', ', array_map([$this, 'quote'], $key)) . ')', $end, 0);
-        $sql = substr_replace($sql, '', $primary[0][1], strlen($primary[0][0]));
+        // what follows "id INTEGER", up to the next comma or the end of the table
+        $quotedId = preg_quote($id, '/');
+        preg_match_all(
+            '/[(,]\s*(?:' . $quotedId . '|"' . $quotedId . '"|`' . $quotedId . '`|\[' . $quotedId . '\])\s+INTEGER\b/i',
+            $sql,
+            $matches,
+            PREG_OFFSET_CAPTURE
+        );
+        $starts = [];
+        foreach ($matches[0] as [$match, $offset]) {
+            // not inside a string or a comment
+            if ($plain[$offset] === $sql[$offset]) {
+                $starts[] = $offset + strlen($match);
+            }
+        }
+        if (count($starts) !== 1) {
+            return null;
+        }
+        $start = $starts[0];
+        $length = strcspn($plain, ',()', $start);
+        $column = substr($plain, $start, $length);
+        if (!preg_match('/^(?:\s+DEFAULT\s+NULL|\s+PRIMARY\s+KEY(?:\s+ASC)?(?:\s+AUTOINCREMENT)?|\s+NOT\s+NULL)*\s*$/i', $column)
+            || (bool)preg_match('/\bPRIMARY\s+KEY\b/i', $column) !== ($key !== null)
+        ) {
+            return null;
+        }
+
+        if ($key !== null) {
+            $sql = substr_replace($sql, ', PRIMARY KEY (' . implode(', ', array_map([$this, 'quote'], $key)) . ')', $end, 0);
+        }
+        $sql = substr_replace($sql, '', $start, $length);
 
         return substr_replace($sql, $name, $table[1][1], strlen($table[1][0]));
     }
@@ -352,7 +391,7 @@ final class KeyRepair
      * Structure, row count and a checksum of the contents of every table.
      *
      * @param callable(string): iterable<array<int, mixed>> $read
-     * @param array<string, string> $repaired the tables to repair, with the only column of their present key
+     * @param array<string, array<string, mixed>> $repaired {@see findWrongTables()}
      *
      * @return array<string, string>
      */
@@ -374,8 +413,10 @@ final class KeyRepair
         foreach ($tables as $table) {
             $columns = $names = [];
             foreach ($read('PRAGMA table_xinfo(' . $this->quote($table) . ')') as [, $name, $type, $notNull, $default]) {
-                // see widenKey()
-                $notNull = ($repaired[$table] ?? null) === $name ? '' : $notNull;
+                if (isset($repaired[$table]) && $name === ($repaired[$table]['mandatory'] ?? $repaired[$table]['actual'][0])) {
+                    // the only thing about a column that the repair changes
+                    $notNull = '';
+                }
                 $names[] = "$name $type $notNull $default";
                 $columns[] = 'typeof(' . $this->quote($name) . ')';
                 $columns[] = 'hex(' . $this->quote($name) . ')';
@@ -386,7 +427,7 @@ final class KeyRepair
                 $sql .= " WHERE name NOT IN ('" . implode("', '", array_keys($repaired)) . "')";
             }
             if (isset($repaired[$table])) {
-                $sql .= ' ORDER BY ' . $this->quote($repaired[$table]);
+                $sql .= ' ORDER BY ' . implode(', ', array_map([$this, 'quote'], $repaired[$table]['actual']));
             }
 
             $rows = 0;

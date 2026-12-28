@@ -46,13 +46,17 @@ final class TestDatabase
     }
 
     /**
-     * @param bool $broken with the keys that Doctrine's own platform creates
+     * @param string $state "narrow": with the keys that Doctrine's own platform creates; "mandatory": with the declared
+     *                      keys and a mandatory id; "correct"
      */
-    public static function create(string $path, bool $broken, int $rows = 50): Connection
+    public static function create(string $path, string $state, int $rows = 50): Connection
     {
         $connection = self::connect($path);
-        $platform = $broken ? new SqlitePlatform() : new SqliteDbPlatform();
+        $platform = $state === 'narrow' ? new SqlitePlatform() : new SqliteDbPlatform();
         foreach (self::schemaBuilder()->buildSchema()->toSql($platform) as $sql) {
+            if ($state === 'correct') {
+                $sql = str_replace('(id INTEGER NOT NULL, version ', '(id INTEGER DEFAULT NULL, version ', $sql);
+            }
             $connection->executeStatement($sql);
         }
 

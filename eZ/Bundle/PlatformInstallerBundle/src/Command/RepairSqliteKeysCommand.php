@@ -30,13 +30,15 @@ final class RepairSqliteKeysCommand extends Command
     {
         $this
             ->setName('exponential:sqlite:repair-keys')
-            ->setDescription('Shows, and with --apply repairs, SQLite tables that cannot hold several versions of a row')
+            ->setDescription('Shows, and with --apply repairs, SQLite tables with a key or an id that prevents editing')
             ->addOption('apply', null, InputOption::VALUE_NONE, 'Write a copy of the database, then repair the tables')
             ->addOption('copy', null, InputOption::VALUE_REQUIRED, 'File for the copy, which must not exist yet (default: next to the database)')
             ->setHelp(
                 <<<'HELP'
-Without <info>--apply</info> the command only shows which tables have a key with fewer columns than declared. In such a
-database, content and content types can be created but not edited.
+Without <info>--apply</info> the command only shows which tables have one of two faults:
+
+- a key with fewer columns than declared: content and content types can be created but not edited;
+- a mandatory id: Exponential up to 6.0.14 cannot create content and classes in the same database.
 
 With <info>--apply</info> it writes a copy of the database file, compares it with the database, and rebuilds the tables
 in one transaction. The database stays as it was if anything differs afterwards. Other programs wait until it is done.
@@ -52,21 +54,22 @@ HELP
             return 0;
         }
 
-        $wrong = $this->keyRepair->findWrongKeys();
+        $wrong = $this->keyRepair->findWrongTables();
         if ($wrong === []) {
-            $output->writeln('<info>Every table has the key it is declared with, there is nothing to repair.</info>');
+            $output->writeln('<info>Every table is as it should be, there is nothing to repair.</info>');
 
             return 0;
         }
 
         foreach ($wrong as $table => $keys) {
-            $output->writeln(sprintf(
-                '%s: key (%s), declared (%s), %d rows',
-                $table,
-                implode(', ', $keys['actual']),
-                implode(', ', $keys['declared']),
-                $keys['rows']
-            ));
+            $faults = [];
+            if ($keys['actual'] !== $keys['declared']) {
+                $faults[] = sprintf('key (%s), declared (%s)', implode(', ', $keys['actual']), implode(', ', $keys['declared']));
+            }
+            if ($keys['mandatory'] !== null) {
+                $faults[] = sprintf('%s is mandatory', $keys['mandatory']);
+            }
+            $output->writeln(sprintf('%s: %s, %d rows', $table, implode(', ', $faults), $keys['rows']));
         }
 
         if (!$input->getOption('apply')) {

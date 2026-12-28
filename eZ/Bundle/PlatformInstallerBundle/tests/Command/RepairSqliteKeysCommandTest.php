@@ -58,24 +58,25 @@ final class RepairSqliteKeysCommandTest extends TestCase
 
     public function testOnlyShowsByDefault(): void
     {
-        TestDatabase::create($this->path, true)->close();
+        TestDatabase::create($this->path, 'narrow')->close();
         $before = hash_file('sha256', $this->path);
 
         $tester = $this->runCommand([]);
 
         self::assertSame(0, $tester->getStatusCode());
-        self::assertStringContainsString('ezcontentobject_attribute: key (id), declared (id, version), 50 rows', $tester->getDisplay());
+        self::assertStringContainsString('ezcontentobject_attribute: key (id), declared (id, version), id is mandatory, 50 rows', $tester->getDisplay());
         self::assertStringContainsString('Nothing was changed', $tester->getDisplay());
         self::assertSame($before, hash_file('sha256', $this->path));
         self::assertSame(['data.db'], $this->files());
     }
 
     /**
-     * @dataProvider provideJournalModes
+     * @dataProvider provideDatabases
      */
-    public function testRepairsAndKeepsEveryRow(string $journalMode): void
+    public function testRepairsAndKeepsEveryRow(string $state, string $journalMode): void
     {
-        $connection = TestDatabase::create($this->path, true);
+        $connection = TestDatabase::create($this->path, $state);
+        $keys = TestDatabase::keys($connection);
         $connection->executeStatement("PRAGMA journal_mode = $journalMode");
         $connection->executeStatement('CREATE TABLE seen (id INTEGER)');
         $connection->executeStatement('CREATE TRIGGER note AFTER INSERT ON ezcontentclass BEGIN INSERT INTO seen VALUES (new.id); END');
@@ -107,8 +108,46 @@ final class RepairSqliteKeysCommandTest extends TestCase
         self::assertCount(1, $copies);
         self::assertSame(0640, fileperms($copies[0]) & 0777);
         $copy = TestDatabase::connect($copies[0]);
-        self::assertSame(self::BROKEN, TestDatabase::keys($copy));
+        self::assertSame($keys, TestDatabase::keys($copy));
         self::assertSame($rows, TestDatabase::rows($copy));
+    }
+
+    public function provideDatabases(): iterable
+    {
+        yield 'narrow key, delete' => ['narrow', 'delete'];
+        yield 'narrow key, wal' => ['narrow', 'wal'];
+        yield 'mandatory id' => ['mandatory', 'delete'];
+    }
+
+    /**
+     * @dataProvider provideDefinitions
+     */
+    public function testOnlyTheIdAndTheKeyChangeInTheDefinition(string $definition, string $expected): void
+    {
+        $connection = TestDatabase::create($this->path, 'correct');
+        $connection->executeStatement('DROP TABLE ezcontentclass');
+        $connection->executeStatement($definition);
+        $connection->executeStatement('INSERT INTO ezcontentclass (id, version) VALUES (7, 0)');
+        $connection->close();
+
+        $tester = $this->runCommand(['--apply' => true]);
+
+        self::assertSame(0, $tester->getStatusCode(), $tester->getDisplay());
+        $connection = TestDatabase::connect($this->path);
+        self::assertSame($expected, $connection->fetchOne("SELECT sql FROM sqlite_master WHERE name = 'ezcontentclass'"));
+        self::assertSame('7 0', $connection->fetchOne("SELECT id || ' ' || version FROM ezcontentclass"));
+    }
+
+    public function provideDefinitions(): iterable
+    {
+        yield 'mandatory id, quoted, with the same words in a default' => [
+            "CREATE TABLE `ezcontentclass` (`note` text DEFAULT ', id INTEGER NOT NULL, )', `id` integer NOT NULL, `version` integer NOT NULL DEFAULT '0', PRIMARY KEY (`id`,`version`))",
+            "CREATE TABLE \"ezcontentclass\" (`note` text DEFAULT ', id INTEGER NOT NULL, )', `id` integer, `version` integer NOT NULL DEFAULT '0', PRIMARY KEY (`id`,`version`))",
+        ];
+        yield 'narrow key, with a check after the columns' => [
+            'CREATE TABLE ezcontentclass (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, version INTEGER DEFAULT 0 NOT NULL, CHECK (version > -5))',
+            'CREATE TABLE "ezcontentclass" (id INTEGER, version INTEGER DEFAULT 0 NOT NULL, CHECK (version > -5), PRIMARY KEY ("id", "version"))',
+        ];
     }
 
     public function provideJournalModes(): iterable
@@ -119,7 +158,7 @@ final class RepairSqliteKeysCommandTest extends TestCase
 
     public function testBrokenDatabaseRefusesASecondVersion(): void
     {
-        $connection = TestDatabase::create($this->path, true);
+        $connection = TestDatabase::create($this->path, 'narrow');
 
         $this->expectException(UniqueConstraintViolationException::class);
         $connection->insert('ezcontentobject_attribute', ['id' => 3, 'version' => 9]);
@@ -127,7 +166,7 @@ final class RepairSqliteKeysCommandTest extends TestCase
 
     public function testSecondRunFindsNothing(): void
     {
-        TestDatabase::create($this->path, true)->close();
+        TestDatabase::create($this->path, 'narrow')->close();
         self::assertSame(0, $this->runCommand(['--apply' => true, '--copy' => $this->directory . '/copy.db'])->getStatusCode());
         $before = hash_file('sha256', $this->path);
 
@@ -141,7 +180,7 @@ final class RepairSqliteKeysCommandTest extends TestCase
 
     public function testCorrectDatabaseIsLeftAlone(): void
     {
-        TestDatabase::create($this->path, false)->close();
+        TestDatabase::create($this->path, 'correct')->close();
         $before = hash_file('sha256', $this->path);
 
         $tester = $this->runCommand(['--apply' => true]);
@@ -153,7 +192,7 @@ final class RepairSqliteKeysCommandTest extends TestCase
 
     public function testExistingFileIsNotOverwritten(): void
     {
-        TestDatabase::create($this->path, true)->close();
+        TestDatabase::create($this->path, 'narrow')->close();
         file_put_contents($this->directory . '/copy.db', 'something else');
 
         $tester = $this->runCommand(['--apply' => true, '--copy' => $this->directory . '/copy.db']);
@@ -169,7 +208,7 @@ final class RepairSqliteKeysCommandTest extends TestCase
      */
     public function testKeepsTheOldStateIfTheContentsDiffer(): void
     {
-        $connection = TestDatabase::create($this->path, true);
+        $connection = TestDatabase::create($this->path, 'narrow');
         $rows = TestDatabase::rows($connection);
 
         $repair = new KeyRepair($connection, TestDatabase::schemaBuilder());
@@ -191,7 +230,7 @@ final class RepairSqliteKeysCommandTest extends TestCase
 
     public function testNobodyElseWritesDuringTheRepair(): void
     {
-        $connection = TestDatabase::create($this->path, true);
+        $connection = TestDatabase::create($this->path, 'narrow');
         $other = new PDO('sqlite:' . $this->path, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 0]);
         $refused = 0;
 
@@ -215,7 +254,7 @@ final class RepairSqliteKeysCommandTest extends TestCase
         if (!function_exists('posix_kill')) {
             self::markTestSkipped('Needs the posix extension.');
         }
-        $connection = TestDatabase::create($this->path, true, 5000);
+        $connection = TestDatabase::create($this->path, 'narrow', 5000);
         $connection->executeStatement("PRAGMA journal_mode = $journalMode");
         $rows = TestDatabase::rows($connection);
         $connection->close();
