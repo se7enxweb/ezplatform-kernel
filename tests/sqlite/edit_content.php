@@ -8,6 +8,9 @@
  *
  *   cd <project>; php <path>/edit_content.php
  *   cd <project>; php <path>/edit_content.php create <process> <number> <start time>
+ *   cd <project>; php <path>/edit_content.php existing <run>
+ *
+ * "existing" edits what Exponential has created in the same database with legacy_editing.php --run=<run>.
  */
 
 declare(strict_types=1);
@@ -112,6 +115,69 @@ $expect = static function (bool $condition, string $message): void {
         throw new RuntimeException($message);
     }
 };
+
+if (($argv[1] ?? '') === 'existing') {
+    $run = $argv[2];
+    $repository->sudo(static function ($repository) use ($step, $expect, $run): void {
+        $contents = $repository->getContentService();
+        $types = $repository->getContentTypeService();
+        $found = 0;
+        foreach (["legacy_$run" => 'title', 'folder' => 'name', 'ng_folder' => 'title'] as $identifier => $field) {
+            try {
+                $id = $contents->loadContentInfoByRemoteId("legacy-$run-$identifier")->id;
+            } catch (Throwable $e) {
+                continue;
+            }
+            ++$found;
+            $step("$identifier of Exponential: read", static function () use ($contents, $expect, $id, $field, $run): void {
+                $content = $contents->loadContent($id);
+                $main = $content->contentInfo->mainLanguageCode;
+                $expect((string)$content->getFieldValue($field, $main) === "Second text $run", 'another text: ' . $content->getFieldValue($field, $main));
+                $expect((string)$content->getFieldValue($field, 'ger-DE') === "Deutscher Text $run", 'another translation: ' . $content->getFieldValue($field, 'ger-DE'));
+            });
+            foreach (['Third', 'Fourth'] as $number) {
+                $step("$identifier of Exponential: $number text in both languages", static function () use ($contents, $expect, $id, $field, $number): void {
+                    $languages = [$contents->loadContentInfo($id)->mainLanguageCode, 'ger-DE'];
+                    foreach ($languages as $language) {
+                        $draft = $contents->createContentDraft($contents->loadContentInfo($id));
+                        $struct = $contents->newContentUpdateStruct();
+                        $struct->initialLanguageCode = $language;
+                        $struct->setField($field, "$number $language");
+                        $contents->publishVersion($contents->updateContent($draft->versionInfo, $struct)->versionInfo);
+                    }
+                    $content = $contents->loadContent($id);
+                    foreach ($languages as $language) {
+                        $expect((string)$content->getFieldValue($field, $language) === "$number $language", "$language: another text");
+                    }
+                });
+            }
+        }
+        $step('content of Exponential found', static function () use ($expect, $found): void {
+            $expect($found >= 2, "$found objects");
+        });
+        $step('content type of Exponential: a new field, and its content edited', static function () use ($types, $contents, $expect, $run): void {
+            $type = $types->loadContentTypeByIdentifier("legacy_$run");
+            $draft = $types->createContentTypeDraft($type);
+            $field = $types->newFieldDefinitionCreateStruct('platform', 'ezstring');
+            $field->names = [$type->mainLanguageCode => 'Platform'];
+            $field->position = 900;
+            $types->addFieldDefinition($draft, $field);
+            $types->publishContentTypeDraft($types->loadContentTypeDraft($type->id));
+            $type = $types->loadContentType($type->id);
+            $expect(count($type->getFieldDefinitions()) === 3, count($type->getFieldDefinitions()) . ' fields, 3 expected');
+
+            $id = $contents->loadContentInfoByRemoteId("legacy-$run-legacy_$run")->id;
+            $draft = $contents->createContentDraft($contents->loadContentInfo($id));
+            $struct = $contents->newContentUpdateStruct();
+            $struct->initialLanguageCode = $type->mainLanguageCode;
+            $struct->setField('platform', 'A note');
+            $contents->publishVersion($contents->updateContent($draft->versionInfo, $struct)->versionInfo);
+            $expect((string)$contents->loadContent($id)->getFieldValue('platform', $type->mainLanguageCode) === 'A note', 'the new field is empty');
+        });
+    });
+    echo $failed === 0 ? "PASS\n" : "FAIL: $failed steps\n";
+    exit($failed === 0 ? 0 : 1);
+}
 
 if ($connection->getDatabasePlatform()->getName() === 'sqlite') {
     $step('every table has the key its schema file declares', static function () use ($root, $fetch): void {

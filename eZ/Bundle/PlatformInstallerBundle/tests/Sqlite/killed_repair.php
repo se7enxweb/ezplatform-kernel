@@ -14,15 +14,16 @@ namespace EzSystems\PlatformInstallerBundleTests\Sqlite;
 
 use EzSystems\PlatformInstallerBundle\Sqlite\KeyRepair;
 
-require $argv[2];
+[, $database, $autoload, $copy] = $_SERVER['argv'];
+require $autoload;
 require_once __DIR__ . '/TestDatabase.php';
 require_once dirname(__DIR__, 2) . '/src/Sqlite/KeyRepair.php';
 
-$connection = TestDatabase::connect($argv[1]);
+$connection = TestDatabase::connect($database);
 // SQLite then writes changed pages to the database file before the commit, as it does in a big database
 $connection->executeStatement('PRAGMA cache_size = 5');
 (new KeyRepair($connection, TestDatabase::schemaBuilder()))->repair(
-    $argv[3],
+    $copy,
     static function (string $message): void {
         if (strpos($message, 'ezcontentobject_attribute') === 0) {
             posix_kill((int)getmypid(), 9);

@@ -41,7 +41,7 @@ final class RepairSqliteKeysCommandTest extends TestCase
 
     protected function setUp(): void
     {
-        if (version_compare((string)(new PDO('sqlite::memory:'))->query('SELECT sqlite_version()')->fetchColumn(), '3.27.0', '<')) {
+        if (version_compare((string)(new PDO('sqlite::memory:'))->getAttribute(PDO::ATTR_SERVER_VERSION), '3.27.0', '<')) {
             self::markTestSkipped('The command needs SQLite 3.27.');
         }
         $this->directory = sys_get_temp_dir() . '/' . uniqid('sqlite_keys_', true);
@@ -104,7 +104,7 @@ final class RepairSqliteKeysCommandTest extends TestCase
 
         $this->assertRowCanBeNumberedAfterTheInsert($connection);
 
-        $copies = glob($this->path . '.before-key-repair-*');
+        $copies = glob($this->path . '.before-key-repair-*') ?: [];
         self::assertCount(1, $copies);
         self::assertSame(0640, fileperms($copies[0]) & 0777);
         $copy = TestDatabase::connect($copies[0]);
@@ -112,6 +112,9 @@ final class RepairSqliteKeysCommandTest extends TestCase
         self::assertSame($rows, TestDatabase::rows($copy));
     }
 
+    /**
+     * @return iterable<string, array{string, string}>
+     */
     public function provideDatabases(): iterable
     {
         yield 'narrow key, delete' => ['narrow', 'delete'];
@@ -138,6 +141,9 @@ final class RepairSqliteKeysCommandTest extends TestCase
         self::assertSame('7 0', $connection->fetchOne("SELECT id || ' ' || version FROM ezcontentclass"));
     }
 
+    /**
+     * @return iterable<string, array{string, string}>
+     */
     public function provideDefinitions(): iterable
     {
         yield 'mandatory id, quoted, with the same words in a default' => [
@@ -150,6 +156,9 @@ final class RepairSqliteKeysCommandTest extends TestCase
         ];
     }
 
+    /**
+     * @return iterable<string, array{string}>
+     */
     public function provideJournalModes(): iterable
     {
         yield 'delete' => ['delete'];
@@ -261,7 +270,7 @@ final class RepairSqliteKeysCommandTest extends TestCase
         $connection = null;
         $before = hash_file('sha256', $this->path);
 
-        $autoload = (new \ReflectionClass(\Composer\Autoload\ClassLoader::class))->getFileName();
+        $autoload = (string)(new \ReflectionClass(\Composer\Autoload\ClassLoader::class))->getFileName();
         $command = [PHP_BINARY, dirname(__DIR__) . '/Sqlite/killed_repair.php', $this->path, dirname($autoload, 2) . '/autoload.php', $this->directory . '/copy.db'];
         exec(implode(' ', array_map('escapeshellarg', $command)) . ' 2>&1', $output, $code);
 
@@ -299,6 +308,9 @@ final class RepairSqliteKeysCommandTest extends TestCase
         self::assertSame(151, (int)$connection->fetchOne('SELECT id FROM ezcontentobject_attribute WHERE contentobject_id = 77'));
     }
 
+    /**
+     * @param array<string, mixed> $input
+     */
     private function runCommand(array $input): CommandTester
     {
         $connection = TestDatabase::connect($this->path);
@@ -314,9 +326,12 @@ final class RepairSqliteKeysCommandTest extends TestCase
      */
     private function files(): array
     {
-        return array_values(array_diff((array)scandir($this->directory), ['.', '..']));
+        return array_values(array_diff(scandir($this->directory) ?: [], ['.', '..']));
     }
 
+    /**
+     * @return array<int, array<string, mixed>>
+     */
     private function objects(Connection $connection): array
     {
         return $connection->fetchAllAssociative(

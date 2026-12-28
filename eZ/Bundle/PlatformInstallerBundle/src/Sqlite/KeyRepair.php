@@ -231,24 +231,29 @@ final class KeyRepair
         $reader = null;
 
         $copy = new PDO('sqlite:' . $copyPath, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-        $integrity = $copy->query('PRAGMA integrity_check')->fetchColumn();
+        $select = static function (string $sql) use ($copy): iterable {
+            $statement = $copy->query($sql);
+            if ($statement === false) {
+                throw new RuntimeException("Cannot read the copy: $sql");
+            }
+            while (($row = $statement->fetch(PDO::FETCH_NUM)) !== false) {
+                yield $row;
+            }
+        };
+        $integrity = '';
+        foreach ($select('PRAGMA integrity_check') as $row) {
+            $integrity .= $row[0];
+        }
         if ($integrity !== 'ok') {
             throw new RuntimeException("The copy $copyPath is damaged: $integrity");
         }
         $this->assertSame(
             $expected,
-            $this->describe(
-                static function (string $sql) use ($copy): iterable {
-                    $statement = $copy->query($sql);
-                    while (($row = $statement->fetch(PDO::FETCH_NUM)) !== false) {
-                        yield $row;
-                    }
-                },
-                $wrong
-            ),
+            $this->describe($select, $wrong),
             "in the copy $copyPath"
         );
-        $copy = null;
+        // closes the connection
+        $select = $copy = null;
 
         $this->flushToDisk($copyPath);
         @chown($copyPath, (int)fileowner($path));
