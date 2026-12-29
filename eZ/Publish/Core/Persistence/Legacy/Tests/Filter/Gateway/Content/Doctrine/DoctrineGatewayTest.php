@@ -113,11 +113,53 @@ final class DoctrineGatewayTest extends TestCase
                 ['sort_field' => $name],
                 [new CustomSortClause('custom_sort', $direction, 'location.sort_field AS custom_sort')],
             ];
+            yield "custom, name of a selected column {$name}" => [
+                ['sort_field' => $name],
+                [new CustomSortClause('sort_field', $direction, 'location.sort_field')],
+            ];
+            yield "custom, list of columns {$name}" => [
+                ['section_name' => 'DESC', 'sort_field' => 'ASC', 'priority' => $name],
+                [
+                    new SortClause\SectionName(Query::SORT_DESC),
+                    new CustomSortClause('COALESCE(location.sort_field, 0), location.priority', $direction),
+                ],
+            ];
+            yield "custom, list of columns with a direction {$name}" => [
+                ['sort_field' => 'DESC', 'priority' => $name],
+                [new CustomSortClause('location.sort_field DESC, location.priority', $direction)],
+            ];
             yield "custom, condition {$name}" => [
                 ['high_priority' => $name],
                 [new CustomSortClause('location.priority > 5', $direction)],
             ];
         }
+    }
+
+    /**
+     * An alias within an expression cannot be moved to another query: the items are found as before, without an error.
+     *
+     * @dataProvider getDirections
+     */
+    public function testFindWithSortingWhichCannotBeMoved(string $direction): void
+    {
+        if ('postgresql' === $this->getDatabaseConnection()->getDatabasePlatform()->getName()) {
+            self::markTestSkipped('PostgreSQL does not accept an alias within an expression to sort by');
+        }
+
+        $gateway = $this->createGateway();
+        $criterion = new Criterion\ContentTypeId([self::CONTENT_TYPE_ID]);
+        $sortClause = new CustomSortClause('custom_sort + 1', $direction, 'location.sort_field AS custom_sort');
+
+        $ids = $this->findIds($gateway, $criterion, [$sortClause], 0, 0);
+        self::assertCount(count(self::CONTENT_IDS), $ids);
+        self::assertEqualsCanonicalizing(self::CONTENT_IDS, $ids);
+        self::assertCount(5, $this->findIds($gateway, $criterion, [$sortClause], 5, 5));
+    }
+
+    public function getDirections(): iterable
+    {
+        yield 'ascending' => [Query::SORT_ASC];
+        yield 'descending' => [Query::SORT_DESC];
     }
 
     /**
