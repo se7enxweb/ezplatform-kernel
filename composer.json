@@ -60,6 +60,7 @@
         "composer/package-versions-deprecated": "^1.11"
     },
     "require-dev": {
+        "doctrine/doctrine-migrations-bundle": "^3.2",
         "behat/behat": "^3.6.1",
         "jenner/simple_fork": "^1.2",
         "friends-of-behat/mink-extension": "^2.4",

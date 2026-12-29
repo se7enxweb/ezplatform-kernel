@@ -203,7 +203,7 @@ final class SharedDatabaseCommandListener implements EventSubscriberInterface
             return $this->locator->get('platform_connection');
         }
 
-        /** @var ManagerRegistry $registry */
+        /** @var \Doctrine\Persistence\ManagerRegistry $registry */
         $registry = $this->locator->get('doctrine');
         $entityManagerName = $this->getOption($input, 'em');
         if ($name !== 'doctrine:migrations:diff') {
