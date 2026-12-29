@@ -13,6 +13,7 @@ use eZ\Publish\Core\Base\Exceptions\InvalidArgumentException;
 use eZ\Publish\Core\IO\Exception\BinaryFileNotFoundException;
 use eZ\Publish\Core\IO\IOMetadataHandler;
 use eZ\Publish\Core\IO\UrlDecorator;
+use eZ\Publish\Core\Persistence\Doctrine\LikePattern;
 use eZ\Publish\SPI\IO\BinaryFile as SPIBinaryFile;
 use eZ\Publish\SPI\IO\BinaryFileCreateStruct as SPIBinaryFileCreateStruct;
 
@@ -228,11 +229,10 @@ class LegacyDFSCluster implements IOMetadataHandler
         $query = $this->db->createQueryBuilder();
         $query
             ->delete('ezdfsfile')
-            ->where('name LIKE :spiPath ESCAPE :esc')
-            ->setParameter(':esc', '\\')
+            ->where('name LIKE :spiPath ESCAPE ' . LikePattern::ESCAPE)
             ->setParameter(
                 ':spiPath',
-                addcslashes($this->addPrefix(rtrim($spiPath, '/')), '%_') . '/%'
+                LikePattern::escape($this->addPrefix(rtrim($spiPath, '/'))) . '/%'
             );
         $query->execute();
     }

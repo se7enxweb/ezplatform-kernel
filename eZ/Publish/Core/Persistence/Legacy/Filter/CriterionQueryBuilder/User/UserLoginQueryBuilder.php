@@ -11,6 +11,7 @@ namespace eZ\Publish\Core\Persistence\Legacy\Filter\CriterionQueryBuilder\User;
 use Doctrine\DBAL\Connection;
 use eZ\Publish\API\Repository\Values\Content\Query\Criterion\Operator;
 use eZ\Publish\API\Repository\Values\Content\Query\Criterion\UserLogin;
+use eZ\Publish\Core\Persistence\Doctrine\LikePattern;
 use eZ\Publish\SPI\Persistence\Filter\Doctrine\FilteringQueryBuilder;
 use eZ\Publish\SPI\Repository\Values\Filter\FilteringCriterion;
 
@@ -36,8 +37,9 @@ final class UserLoginQueryBuilder extends BaseUserCriterionQueryBuilder
             return $expr->like(
                 'user_storage.login',
                 $queryBuilder->createNamedParameter(
-                    $this->transformCriterionValueForLikeExpression($criterion->value)
-                )
+                    $this->createLikePattern($criterion->value)
+                ),
+                LikePattern::ESCAPE
             );
         }
 

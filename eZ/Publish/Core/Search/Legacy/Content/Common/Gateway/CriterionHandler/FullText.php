@@ -11,6 +11,7 @@ use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Query\QueryBuilder;
 use eZ\Publish\API\Repository\Values\Content\Query\Criterion;
 use eZ\Publish\Core\Base\Exceptions\InvalidArgumentException;
+use eZ\Publish\Core\Persistence\Doctrine\LikePattern;
 use eZ\Publish\Core\Persistence\Legacy\Content\Gateway as ContentGateway;
 use eZ\Publish\Core\Persistence\Legacy\Content\Language\MaskGenerator;
 use eZ\Publish\Core\Persistence\TransformationProcessor;
@@ -149,14 +150,16 @@ class FullText extends CriterionHandler
         if ($this->configuration['enableWildcards'] && $token[0] === '*') {
             return $query->expr()->like(
                 'word',
-                $query->createNamedParameter('%' . substr($token, 1))
+                $query->createNamedParameter('%' . LikePattern::escape(substr($token, 1))),
+                LikePattern::ESCAPE
             );
         }
 
         if ($this->configuration['enableWildcards'] && $token[strlen($token) - 1] === '*') {
             return $query->expr()->like(
                 'word',
-                $query->createNamedParameter(substr($token, 0, -1) . '%')
+                $query->createNamedParameter(LikePattern::escape(substr($token, 0, -1)) . '%'),
+                LikePattern::ESCAPE
             );
         }
 
