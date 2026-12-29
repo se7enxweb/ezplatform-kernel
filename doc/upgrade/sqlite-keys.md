@@ -4,8 +4,11 @@ Three tables hold several versions of a row and are declared with the key `(id, 
 `ezcontentclass_attribute` and `ezcontentobject_attribute`. In existing SQLite databases they can have two faults:
 
 - **The key is `(id)`.** Installations with a kernel up to 1.3.49 can have it. Content and content types can be created, but
-  editing them fails with `UNIQUE constraint failed: ezcontentobject_attribute.id`. No data is lost by this; failed edits
-  were rejected completely.
+  editing them fails with `UNIQUE constraint failed: ezcontentobject_attribute.id`. The kernel rejects such an edit
+  completely, and no data is lost. Exponential does the same since 2026-10-24. An older Exponential, up to and including
+  6.0.14, replaced the stored row instead: an edit in its administration could overwrite the fields of the published
+  version. The repair below stops that, but it cannot bring back replaced rows. If content is missing, look for it in a
+  backup from before the edit.
 - **The `id` is mandatory.** This matters if Exponential up to 6.0.14 uses the same database. It stores a row first and
   numbers it right after that, as its own schema allows, and cannot create content and classes then.
 
