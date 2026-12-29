@@ -11,6 +11,7 @@ namespace eZ\Publish\Core\Search\Legacy\Content\Common\Gateway\CriterionHandler;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Query\QueryBuilder;
 use eZ\Publish\API\Repository\Values\Content\Query\Criterion;
+use eZ\Publish\Core\Persistence\Doctrine\LikePattern;
 use eZ\Publish\Core\Persistence\TransformationProcessor;
 use eZ\Publish\Core\Search\Legacy\Content\Common\Gateway\CriteriaConverter;
 use eZ\Publish\Core\Search\Legacy\Content\Common\Gateway\CriterionHandler;
@@ -44,18 +45,14 @@ class UserEmail extends CriterionHandler
             $expression = $queryBuilder->expr()->like(
                 't1.email',
                 $queryBuilder->createNamedParameter(
-                    str_replace(
-                        '*',
-                        '%',
-                        addcslashes(
-                            $this->transformationProcessor->transformByGroup(
-                                $criterion->value,
-                                'lowercase'
-                            ),
-                            '%_'
+                    LikePattern::fromWildcards(
+                        $this->transformationProcessor->transformByGroup(
+                            $criterion->value,
+                            'lowercase'
                         )
                     )
-                )
+                ),
+                LikePattern::ESCAPE
             );
         } else {
             $value = (array)$criterion->value;

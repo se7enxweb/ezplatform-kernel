@@ -9,6 +9,7 @@ declare(strict_types=1);
 namespace eZ\Publish\Core\Persistence\Legacy\Filter\CriterionQueryBuilder\User;
 
 use eZ\Publish\Core\FieldType\User\UserStorage\Gateway\DoctrineStorage;
+use eZ\Publish\Core\Persistence\Doctrine\LikePattern;
 use eZ\Publish\Core\Persistence\TransformationProcessor;
 use eZ\Publish\SPI\Persistence\Filter\Doctrine\FilteringQueryBuilder;
 use eZ\Publish\SPI\Repository\Values\Filter\CriterionQueryBuilder;
@@ -42,6 +43,23 @@ abstract class BaseUserCriterionQueryBuilder implements CriterionQueryBuilder
         return null;
     }
 
+    /**
+     * Returns a pattern for a LIKE expression that names {@see LikePattern::ESCAPE} as its escape character.
+     */
+    protected function createLikePattern(string $value): string
+    {
+        return LikePattern::fromWildcards(
+            $this->transformationProcessor->transformByGroup(
+                $value,
+                'lowercase'
+            )
+        );
+    }
+
+    /**
+     * @deprecated escapes with a backslash, which only MySQL and PostgreSQL understand. Use {@see createLikePattern()}
+     *             and name {@see LikePattern::ESCAPE} as the escape character instead.
+     */
     protected function transformCriterionValueForLikeExpression(string $value): string
     {
         return str_replace(

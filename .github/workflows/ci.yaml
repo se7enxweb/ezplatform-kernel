@@ -18,7 +18,7 @@ jobs:
     tests:
         name: PHP ${{ matrix.php }}${{ !matrix.tests && ', syntax only' || '' }}
         runs-on: ubuntu-latest
-        timeout-minutes: 30
+        timeout-minutes: 90
 
         strategy:
             fail-fast: false
@@ -63,7 +63,7 @@ jobs:
                   composer create-project --no-install --no-scripts --no-progress "se7enxweb/exponential-platform-legacy:~3.3.0" project
                   cd project
                   composer config repositories.package "$PACKAGE"
-                  composer require --dev --no-update "matthiasnoback/symfony-dependency-injection-test:^4.1" "league/flysystem-memory:^1.0" "phpunit/phpunit:^8.5"
+                  composer require --dev --no-update "matthiasnoback/symfony-dependency-injection-test:^4.1" "league/flysystem-memory:^1.0" "jenner/simple_fork:^1.2" "phpunit/phpunit:^8.5"
                   composer update --no-scripts --no-progress
                   composer show se7enxweb/ezplatform-kernel | grep -F '1.3.9999'
 
@@ -73,3 +73,117 @@ jobs:
               run: |
                   package=vendor/se7enxweb/ezplatform-kernel
                   vendor/bin/phpunit -c $package/phpunit.xml --bootstrap $package/tests/project-bootstrap.php --colors=never
+
+            # PHPUnit 8.5 ends with an error code when a test uses an outdated method. The script counts these notices;
+            # every error, failure and other warning makes the job red.
+            - name: Run the integration tests
+              if: ${{ !cancelled() && matrix.tests }}
+              working-directory: project
+              run: |
+                  package=vendor/se7enxweb/ezplatform-kernel
+                  vendor/bin/phpunit -c $package/phpunit-integration-legacy.xml --bootstrap $package/tests/project-bootstrap.php --colors=never --verbose --log-junit integration.xml | tee integration.log || true
+                  php ../package/.github/scripts/phpunit-skipped.php integration.log || true
+                  php ../package/.github/scripts/phpunit-result.php integration.xml
+
+    # The same integration suite on the databases of this line, PostgreSQL in its oldest and newest version.
+    databases:
+        name: Integration ${{ matrix.database.name }} (PHP ${{ matrix.php }})
+        runs-on: ubuntu-latest
+        timeout-minutes: 120
+        strategy:
+            fail-fast: false
+            matrix:
+                php:
+                    - '8.0'
+                    - '8.5'
+                database:
+                    - { name: 'MySQL 8.4', product: mysql, version: '8.4', image: 'mysql:8.4', port: 3306, scheme: mysql, health: 'mysqladmin ping -h 127.0.0.1 -utest -ptest' }
+                    - { name: 'MariaDB 11.4', product: mariadb, version: '11.4', image: 'mariadb:11.4', port: 3306, scheme: mysql, health: 'healthcheck.sh --connect --innodb_initialized' }
+                    - { name: 'PostgreSQL 14', product: postgresql, version: '14', image: 'postgres:14', port: 5432, scheme: pgsql, health: 'pg_isready -h 127.0.0.1 -U test' }
+                    - { name: 'PostgreSQL 18', product: postgresql, version: '18', image: 'postgres:18', port: 5432, scheme: pgsql, health: 'pg_isready -h 127.0.0.1 -U test' }
+        services:
+            database:
+                image: ${{ matrix.database.image }}
+                ports:
+                    - ${{ matrix.database.port }}:${{ matrix.database.port }}
+                env:
+                    MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+                    MYSQL_USER: test
+                    MYSQL_PASSWORD: test
+                    MYSQL_DATABASE: testdb
+                    POSTGRES_USER: test
+                    POSTGRES_PASSWORD: test
+                    POSTGRES_DB: testdb
+                options: >-
+                    --health-cmd="${{ matrix.database.health }}"
+                    --health-interval=5s
+                    --health-timeout=5s
+                    --health-retries=30
+        env:
+            DATABASE: ${{ matrix.database.scheme }}://test:test@127.0.0.1:${{ matrix.database.port }}/testdb
+            DATABASE_URL: ${{ matrix.database.scheme }}://test:test@127.0.0.1:${{ matrix.database.port }}/testdb
+        steps:
+            - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+              with:
+                  persist-credentials: false
+                  path: package
+
+            - name: Setup PHP
+              uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+              with:
+                  php-version: ${{ matrix.php }}
+                  coverage: none
+                  extensions: gd, curl, intl, xsl, mbstring, zip, pdo_mysql, pdo_pgsql, pcntl
+                  ini-values: memory_limit=-1, date.timezone=UTC
+                  tools: composer:v2
+
+            - name: Check the database before the tests
+              run: php package/.github/scripts/database-check.php "${{ matrix.database.product }}" "${{ matrix.database.version }}" empty
+
+            # The package is installed the way sites get it: in a new project of the newest release, with the security
+            # policy of that project. The packages required here are used by the tests only; PHPUnit as composer.json
+            # of this package asks for it: 9.6 warns about functions of these tests, and a warning fails the run.
+            - name: Install the package in a new project
+              env:
+                  PACKAGE: '{"type":"path","url":"../package","options":{"symlink":false,"versions":{"se7enxweb/ezplatform-kernel":"1.3.9999"}}}'
+              run: |
+                  composer create-project --no-install --no-scripts --no-progress "se7enxweb/exponential-platform-legacy:~3.3.0" project
+                  cd project
+                  composer config repositories.package "$PACKAGE"
+                  composer require --dev --no-update "matthiasnoback/symfony-dependency-injection-test:^4.1" "league/flysystem-memory:^1.0" "jenner/simple_fork:^1.2" "phpunit/phpunit:^8.5"
+                  composer update --no-scripts --no-progress
+                  composer show se7enxweb/ezplatform-kernel | grep -F '1.3.9999'
+
+            # PHPUnit 8.5 ends with an error code when a test uses an outdated method. The script counts these notices;
+            # every error, failure and other warning makes the job red.
+            - name: Run the integration tests
+              working-directory: project
+              env:
+                  SUITES: 'eZ\Publish\API\Repository,eZ\Publish\API\Repository\Tests\Regression,eZ\Publish\Core\FieldType\Tests\Integration,gateway-integration'
+              run: |
+                  package=vendor/se7enxweb/ezplatform-kernel
+                  vendor/bin/phpunit -c $package/phpunit-integration-legacy.xml --testsuite "$SUITES" --bootstrap $package/tests/project-bootstrap.php --colors=never --verbose --log-junit integration.xml | tee integration.log || true
+                  php ../package/.github/scripts/phpunit-skipped.php integration.log || true
+                  php ../package/.github/scripts/phpunit-result.php integration.xml
+
+            - name: Check the database after the tests
+              if: ${{ !cancelled() }}
+              run: php package/.github/scripts/database-check.php "${{ matrix.database.product }}" "${{ matrix.database.version }}" used
+
+            # Apart from the others: its last test, the one of the installer, creates the tables anew without content
+            - name: Run the integration tests of the kernel
+              if: ${{ !cancelled() }}
+              working-directory: project
+              run: |
+                  package=vendor/se7enxweb/ezplatform-kernel
+                  vendor/bin/phpunit -c $package/phpunit-integration-legacy.xml --testsuite "kernel integration tests" --bootstrap $package/tests/project-bootstrap.php --colors=never --verbose --log-junit kernel.xml | tee kernel.log || true
+                  php ../package/.github/scripts/phpunit-skipped.php kernel.log || true
+                  php ../package/.github/scripts/phpunit-result.php kernel.xml
+
+            # The unit tests run on SQLite, but only PostgreSQL sorts content filtering in the outer query.
+            - name: Run the tests of the sorted content filter
+              if: ${{ !cancelled() && matrix.database.product == 'postgresql' }}
+              working-directory: project
+              run: |
+                  package=vendor/se7enxweb/ezplatform-kernel
+                  vendor/bin/phpunit -c $package/phpunit.xml --bootstrap $package/tests/project-bootstrap.php --colors=never $package/eZ/Publish/Core/Persistence/Legacy/Tests/Filter/Gateway/Content/Doctrine/DoctrineGatewayTest.php
