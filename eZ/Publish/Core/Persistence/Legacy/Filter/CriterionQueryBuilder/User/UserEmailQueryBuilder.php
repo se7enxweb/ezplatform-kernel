@@ -11,6 +11,7 @@ namespace eZ\Publish\Core\Persistence\Legacy\Filter\CriterionQueryBuilder\User;
 use Doctrine\DBAL\Connection;
 use eZ\Publish\API\Repository\Values\Content\Query\Criterion\Operator;
 use eZ\Publish\API\Repository\Values\Content\Query\Criterion\UserEmail;
+use eZ\Publish\Core\Persistence\Doctrine\LikePattern;
 use eZ\Publish\SPI\Persistence\Filter\Doctrine\FilteringQueryBuilder;
 use eZ\Publish\SPI\Repository\Values\Filter\FilteringCriterion;
 
@@ -35,8 +36,9 @@ final class UserEmailQueryBuilder extends BaseUserCriterionQueryBuilder
             $expression = $queryBuilder->expr()->like(
                 'user_storage.email',
                 $queryBuilder->createNamedParameter(
-                    $this->transformCriterionValueForLikeExpression($criterion->value)
-                )
+                    $this->createLikePattern($criterion->value)
+                ),
+                LikePattern::ESCAPE
             );
         } else {
             $value = (array)$criterion->value;

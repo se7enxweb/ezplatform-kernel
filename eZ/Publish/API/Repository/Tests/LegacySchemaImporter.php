@@ -11,6 +11,7 @@ namespace eZ\Publish\API\Repository\Tests;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Schema\Schema as DoctrineSchema;
+use Doctrine\DBAL\Schema\SchemaConfig;
 use EzSystems\DoctrineSchema\API\Exception\InvalidConfigurationException;
 use EzSystems\DoctrineSchema\Importer\SchemaImporter;
 use RuntimeException;
@@ -46,7 +47,10 @@ final class LegacySchemaImporter
         $importer = new SchemaImporter();
         try {
             $databasePlatform = $this->connection->getDatabasePlatform();
-            $schema = $importer->importFromFile($schemaFilePath);
+            // MySQL and MariaDB: tables that can store every character. Other databases ignore these options.
+            $schemaConfig = new SchemaConfig();
+            $schemaConfig->setDefaultTableOptions(['charset' => 'utf8mb4', 'collate' => 'utf8mb4_unicode_520_ci']);
+            $schema = $importer->importFromFile($schemaFilePath, new DoctrineSchema([], [], $schemaConfig));
             $statements = array_merge(
                 $this->getDropSqlStatementsForExistingSchema(
                     $schema,
