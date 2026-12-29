@@ -158,12 +158,24 @@ jobs:
             # every error, failure and other warning makes the job red.
             - name: Run the integration tests
               working-directory: project
+              env:
+                  SUITES: 'eZ\Publish\API\Repository,eZ\Publish\API\Repository\Tests\Regression,eZ\Publish\Core\FieldType\Tests\Integration,gateway-integration'
               run: |
                   package=vendor/se7enxweb/ezplatform-kernel
-                  vendor/bin/phpunit -c $package/phpunit-integration-legacy.xml --bootstrap $package/tests/project-bootstrap.php --colors=never --verbose --log-junit integration.xml | tee integration.log || true
+                  vendor/bin/phpunit -c $package/phpunit-integration-legacy.xml --testsuite "$SUITES" --bootstrap $package/tests/project-bootstrap.php --colors=never --verbose --log-junit integration.xml | tee integration.log || true
                   php ../package/.github/scripts/phpunit-skipped.php integration.log || true
                   php ../package/.github/scripts/phpunit-result.php integration.xml
 
             - name: Check the database after the tests
               if: ${{ !cancelled() }}
               run: php package/.github/scripts/database-check.php "${{ matrix.database.product }}" "${{ matrix.database.version }}" used
+
+            # Apart from the others: its last test, the one of the installer, creates the tables anew without content
+            - name: Run the integration tests of the kernel
+              if: ${{ !cancelled() }}
+              working-directory: project
+              run: |
+                  package=vendor/se7enxweb/ezplatform-kernel
+                  vendor/bin/phpunit -c $package/phpunit-integration-legacy.xml --testsuite "kernel integration tests" --bootstrap $package/tests/project-bootstrap.php --colors=never --verbose --log-junit kernel.xml | tee kernel.log || true
+                  php ../package/.github/scripts/phpunit-skipped.php kernel.log || true
+                  php ../package/.github/scripts/phpunit-result.php kernel.xml
