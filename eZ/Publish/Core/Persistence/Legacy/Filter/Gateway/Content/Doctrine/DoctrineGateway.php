@@ -284,12 +284,22 @@ final class DoctrineGateway implements Gateway
      */
     private function wrapMainQuery(FilteringQueryBuilder $query): QueryBuilder
     {
-        $sortExpressions = $this->moveSortExpressions($query);
+        $columns = array_keys(self::COLUMN_MAP);
+        $sorting = SortingParser::parse($query->getQueryPart('orderBy'), $query->getQueryPart('select'));
+        if (null === $sorting) {
+            // sorting of a project which cannot be moved to the outer query stays where it is
+            return $this->connection->createQueryBuilder()
+                ->select($columns)
+                ->distinct()
+                ->from(sprintf('(%s)', $query->getSQL()), 'wrapped')
+                ->setParameters($query->getParameters(), $query->getParameterTypes());
+        }
+
+        $sortExpressions = $this->moveSorting($query, $sorting);
 
         // the outer query groups the rows, duplicates do not have to be removed twice
         $query->distinct(false);
 
-        $columns = array_keys(self::COLUMN_MAP);
         $wrappedQuery = $this->connection->createQueryBuilder();
         $wrappedQuery
             ->select($columns)
@@ -307,22 +317,20 @@ final class DoctrineGateway implements Gateway
     /**
      * Remove sorting from the given query, make the values to sort by its columns and return how to sort by them.
      *
+     * @param array<int, array{expression: string, direction: string, selected: bool}> $sorting
+     *
      * @return array<string, string> expressions for the outer query mapped to their directions
      */
-    private function moveSortExpressions(FilteringQueryBuilder $query): array
+    private function moveSorting(FilteringQueryBuilder $query, array $sorting): array
     {
         $sortExpressions = [];
-        foreach ($query->getQueryPart('orderBy') as $position => $orderBy) {
-            preg_match('/^(.+?)(?:\s+(ASC|DESC))?$/is', trim($orderBy), $matches);
-            $expression = $matches[1];
-            $direction = strtoupper($matches[2] ?? 'ASC');
-
+        foreach ($sorting as $position => ['expression' => $expression, 'direction' => $direction, 'selected' => $selected]) {
             $column = isset(self::COLUMN_MAP[$expression])
                 ? $expression
                 : array_search($expression, self::COLUMN_MAP, true);
             if (false === $column) {
-                $column = $this->getSelectedAlias($query, $expression);
-                if (null === $column) {
+                $column = $expression;
+                if (!$selected) {
                     $column = "filter_sort_{$position}";
                     $query->addSelect("({$expression}) AS {$column}");
                 }
@@ -338,27 +346,13 @@ final class DoctrineGateway implements Gateway
     }
 
     /**
-     * Sort Clause Query Builders of projects may sort by the alias of a column they have selected.
-     */
-    private function getSelectedAlias(FilteringQueryBuilder $query, string $expression): ?string
-    {
-        if (1 !== preg_match('/^(["`]?)\w+\1$/', $expression)) {
-            return null;
-        }
-
-        $pattern = sprintf('/\s["`]?%s["`]?\s*(?:,|$)/i', preg_quote(trim($expression, '"`'), '/'));
-
-        return [] !== preg_grep($pattern, $query->getQueryPart('select')) ? $expression : null;
-    }
-
-    /**
      * Get an expression for the value of a group which comes first in the given direction.
      */
     private function getFirstValueExpression(string $column, string $direction): string
     {
         // MIN and MAX of PostgreSQL do not accept every type which can be sorted, e.g. boolean
         if ('postgresql' === $this->getDatabasePlatform()->getName()) {
-            return "(ARRAY_AGG({$column} ORDER BY {$column} {$direction}))[1]";
+            return "PERCENTILE_DISC(0) WITHIN GROUP (ORDER BY {$column} {$direction})";
         }
 
         return 'DESC' === $direction ? "MAX({$column})" : "MIN({$column})";
