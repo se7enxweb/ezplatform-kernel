@@ -277,16 +277,76 @@ final class DoctrineGateway implements Gateway
 
     /**
      * Wrap query to avoid duplicate entries for multiple Locations.
+     *
+     * PostgreSQL does not keep the order of the subquery, so the outer query sorts there. It returns one row per
+     * Content item: an item with several values to sort by, e.g. priorities of its Locations, takes the place of the
+     * first of them in the requested direction. Content ID comes last, so that pages neither repeat nor miss items.
+     *
+     * The other databases keep the order, and sorting in the outer query makes pages slower on MariaDB.
      */
     private function wrapMainQuery(FilteringQueryBuilder $query): QueryBuilder
     {
+        $columns = array_keys(self::COLUMN_MAP);
+        $sorting = 'postgresql' === $this->getDatabasePlatform()->getName()
+            ? SortingParser::parse($query->getQueryPart('orderBy'), $query->getQueryPart('select'))
+            : null;
+        if (null === $sorting) {
+            // another database, or sorting of a project which cannot be moved to the outer query
+            return $this->connection->createQueryBuilder()
+                ->select($columns)
+                ->distinct()
+                ->from(sprintf('(%s)', $query->getSQL()), 'wrapped')
+                ->setParameters($query->getParameters(), $query->getParameterTypes());
+        }
+
+        $sortExpressions = $this->moveSorting($query, $sorting);
+
+        // the outer query groups the rows, duplicates do not have to be removed twice
+        $query->resetQueryPart('distinct');
+
         $wrappedQuery = $this->connection->createQueryBuilder();
         $wrappedQuery
-            ->select(array_keys(self::COLUMN_MAP))
-            ->distinct()
+            ->select($columns)
             ->from(sprintf('(%s)', $query->getSQL()), 'wrapped')
+            ->groupBy($columns)
             ->setParameters($query->getParameters(), $query->getParameterTypes());
 
+        foreach ($sortExpressions as $sortExpression => $direction) {
+            $wrappedQuery->addOrderBy($sortExpression, $direction);
+        }
+
         return $wrappedQuery;
+    }
+
+    /**
+     * Remove sorting from the given query, make the values to sort by its columns and return how to sort by them.
+     *
+     * @param array<int, array{expression: string, direction: string, selected: bool}> $sorting
+     *
+     * @return array<string, string> expressions for the outer query mapped to their directions
+     */
+    private function moveSorting(FilteringQueryBuilder $query, array $sorting): array
+    {
+        $sortExpressions = [];
+        foreach ($sorting as $position => ['expression' => $expression, 'direction' => $direction, 'selected' => $selected]) {
+            $column = isset(self::COLUMN_MAP[$expression])
+                ? $expression
+                : array_search($expression, self::COLUMN_MAP, true);
+            if (false === $column) {
+                $column = $expression;
+                if (!$selected) {
+                    $column = "filter_sort_{$position}";
+                    $query->addSelect("({$expression}) AS {$column}");
+                }
+                // the first value of the group; MIN and MAX do not accept every type which can be sorted, e.g. boolean
+                $column = "PERCENTILE_DISC(0) WITHIN GROUP (ORDER BY {$column} {$direction})";
+            }
+
+            // sorting by the same value again has no effect
+            $sortExpressions += [$column => $direction];
+        }
+        $query->resetQueryPart('orderBy');
+
+        return $sortExpressions + ['content_id' => 'ASC'];
     }
 }
