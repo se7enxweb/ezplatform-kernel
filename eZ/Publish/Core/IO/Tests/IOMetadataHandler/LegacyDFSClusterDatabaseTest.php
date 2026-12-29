@@ -86,6 +86,23 @@ final class LegacyDFSClusterDatabaseTest extends TestCase
         self::assertEquals(new DateTime('@1307155300'), $file->mtime);
     }
 
+    /**
+     * The table that Exponential creates has numbers instead of booleans, and no column "status".
+     */
+    public function testAFileInTheTableOfExponentialIsFound(): void
+    {
+        $this->connection->executeStatement('DROP TABLE ezdfsfile');
+        $this->connection->executeStatement(
+            'CREATE TABLE ezdfsfile (name_hash VARCHAR(34) PRIMARY KEY NOT NULL, name TEXT NOT NULL, '
+            . 'name_trunk TEXT NOT NULL, datatype VARCHAR(255) NOT NULL, scope VARCHAR(25) NOT NULL, '
+            . 'size BIGINT NOT NULL DEFAULT 0, mtime BIGINT NOT NULL DEFAULT 0, expired SMALLINT NOT NULL DEFAULT 0)'
+        );
+        $this->store(123, 1307155200);
+
+        self::assertTrue($this->handler->exists('images/a.png'));
+        self::assertEquals(123, $this->handler->load('images/a.png')->size);
+    }
+
     private function store(
         int $size,
         int $time
