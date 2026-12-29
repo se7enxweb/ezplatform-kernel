@@ -78,6 +78,42 @@ final class ClusterTableTest extends TestCase
     }
 
     /**
+     * The repository stores images inside its transaction. PostgreSQL ends one in which a statement failed.
+     *
+     * @dataProvider provideTables
+     */
+    public function testAFileExponentialDeletedIsWrittenInsideATransaction(string $no, string $yes, string $columns): void
+    {
+        $this->createTable($columns);
+        $this->createFile(123, 1307155200);
+        $this->connection->executeStatement("UPDATE ezdfsfile SET expired = $yes, mtime = -ABS(mtime)");
+
+        $this->connection->beginTransaction();
+        $this->createFile(456, 1307155300);
+        $this->assertFileIsFound(456, 1307155300);
+        $this->connection->commit();
+
+        $this->assertFileIsFound(456, 1307155300);
+    }
+
+    /**
+     * MySQL counts no changed row when a row has the values already.
+     *
+     * @dataProvider provideTables
+     */
+    public function testAFileIsWrittenTwiceWithEqualValues(string $no, string $yes, string $columns): void
+    {
+        $this->createTable($columns);
+        $this->connection->beginTransaction();
+        $this->createFile(123, 1307155200);
+        $this->createFile(123, 1307155200);
+        $this->connection->commit();
+
+        $this->assertFileIsFound(123, 1307155200);
+        self::assertEquals(1, $this->connection->fetchOne('SELECT COUNT(*) FROM ezdfsfile'));
+    }
+
+    /**
      * @return iterable<string, array{string, string, string}>
      */
     public function provideTables(): iterable

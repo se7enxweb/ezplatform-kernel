@@ -8,7 +8,7 @@ namespace eZ\Publish\Core\IO\IOMetadataHandler;
 
 use DateTime;
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\Exception;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use eZ\Publish\Core\Base\Exceptions\InvalidArgumentException;
 use eZ\Publish\Core\IO\Exception\BinaryFileNotFoundException;
 use eZ\Publish\Core\IO\IOMetadataHandler;
@@ -59,29 +59,27 @@ class LegacyDFSCluster implements IOMetadataHandler
         }
 
         $path = (string)$this->addPrefix($binaryFileCreateStruct->id);
-        $params = [
-            'name' => $path,
-            'name_hash' => md5($path),
-            'name_trunk' => $this->getNameTrunk($binaryFileCreateStruct),
+        $values = [
             'mtime' => $binaryFileCreateStruct->mtime->getTimestamp(),
             'size' => $binaryFileCreateStruct->size,
             'scope' => $this->getScope($binaryFileCreateStruct),
             'datatype' => $binaryFileCreateStruct->mimeType,
+            // Exponential keeps the row of a file it deletes, with expired = 1
+            'expired' => 0,
         ];
+        $key = ['name_hash' => md5($path)];
 
-        try {
-            $this->db->insert('ezdfsfile', $params);
-        } catch (Exception $e) {
-            $this->db->update('ezdfsfile', [
-                'mtime' => $params['mtime'],
-                'size' => $params['size'],
-                'scope' => $params['scope'],
-                'datatype' => $params['datatype'],
-                // Exponential keeps the row of a file it deletes, with expired = 1
-                'expired' => 0,
-            ], [
-                'name_hash' => $params['name_hash'],
-            ]);
+        // Not INSERT first: when it meets a row, PostgreSQL ends the transaction the file is written in
+        if ((int)$this->db->update('ezdfsfile', $values, $key) === 0) {
+            try {
+                $this->db->insert(
+                    'ezdfsfile',
+                    $key + ['name' => $path, 'name_trunk' => $this->getNameTrunk($binaryFileCreateStruct)] + $values
+                );
+            } catch (UniqueConstraintViolationException $e) {
+                // Another process was faster, or MySQL counts no row because it has these values already
+                $this->db->update('ezdfsfile', $values, $key);
+            }
         }
 
         return $this->mapSPIBinaryFileCreateStructToSPIBinaryFile($binaryFileCreateStruct);
