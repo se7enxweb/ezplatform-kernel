@@ -53,7 +53,8 @@ jobs:
                   wc -l < syntax.txt
 
             # The package is installed the way sites get it: in a new project of the newest release, with the security
-            # policy of that project. The two packages required here are used by the tests only.
+            # policy of that project. The packages required here are used by the tests only; PHPUnit as composer.json
+            # of this package asks for it: 9.6 warns about functions of these tests, and a warning fails the run.
             - name: Install the package in a new project
               if: matrix.tests
               env:
@@ -62,7 +63,7 @@ jobs:
                   composer create-project --no-install --no-scripts --no-progress "se7enxweb/exponential-platform-legacy:~3.3.0" project
                   cd project
                   composer config repositories.package "$PACKAGE"
-                  composer require --dev --no-update "matthiasnoback/symfony-dependency-injection-test:^4.1" "league/flysystem-memory:^1.0"
+                  composer require --dev --no-update "matthiasnoback/symfony-dependency-injection-test:^4.1" "league/flysystem-memory:^1.0" "phpunit/phpunit:^8.5"
                   composer update --no-scripts --no-progress
                   composer show se7enxweb/ezplatform-kernel | grep -F '1.3.9999'
 
