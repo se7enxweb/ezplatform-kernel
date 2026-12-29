@@ -125,7 +125,7 @@ class LegacyDFSClusterTest extends TestCase
 
     public function testLoad(): void
     {
-        $this->setupQueryBuilderLoad(1, ['size' => 123, 'datatype' => 'image/png', 'mtime' => 1307155200]);
+        $this->setupQueryBuilderLoad(['size' => 123, 'datatype' => 'image/png', 'mtime' => 1307155200]);
 
         $expectedSpiBinaryFile = new SPIBinaryFile();
         $expectedSpiBinaryFile->id = 'prefix/my/file.png';
@@ -141,7 +141,7 @@ class LegacyDFSClusterTest extends TestCase
 
     public function testLoadNotFound(): void
     {
-        $this->setupQueryBuilderLoad(0, null);
+        $this->setupQueryBuilderLoad(false);
 
         $this->expectException(BinaryFileNotFoundException::class);
         $this->handler->load('prefix/my/file.png');
@@ -149,14 +149,14 @@ class LegacyDFSClusterTest extends TestCase
 
     public function testExists(): void
     {
-        $this->setupQueryBuilderLoad(1, null);
+        $this->setupQueryBuilderLoad(['name_hash' => md5('prefix/my/file.png')]);
 
         self::assertTrue($this->handler->exists('prefix/my/file.png'));
     }
 
     public function testExistsNot(): void
     {
-        $this->setupQueryBuilderLoad(0, null);
+        $this->setupQueryBuilderLoad(false);
 
         self::assertFalse($this->handler->exists('prefix/my/file.png'));
     }
@@ -198,6 +198,24 @@ class LegacyDFSClusterTest extends TestCase
     }
 
     /**
+     * The column is a boolean or a number, depending on who created the table, and PostgreSQL does not compare the two.
+     */
+    public function testExpiredIsReadAndNotComparedInTheQuery(): void
+    {
+        $this->urlDecoratorMock
+            ->method('decorate')
+            ->willReturn('prefix/my/file.png');
+        $this->qbMock
+            ->expects(self::exactly(2))
+            ->method('andWhere')
+            ->with(self::logicalNot(self::stringContains('expired')))
+            ->willReturnSelf();
+        $this->setupQueryBuilderLoad(['name_hash' => md5('prefix/my/file.png'), 'expired' => 1]);
+
+        self::assertFalse($this->handler->exists('my/file.png'));
+    }
+
+    /**
      * @return \PHPUnit\Framework\MockObject\MockObject
      */
     protected function createDbalStatementMock()
@@ -206,26 +224,15 @@ class LegacyDFSClusterTest extends TestCase
     }
 
     /**
-     * @param array<mixed>|null $result
+     * @param array<mixed>|false $result
      */
-    private function setupQueryBuilderLoad(int $rowCount, ?array $result): void
+    private function setupQueryBuilderLoad($result): void
     {
         $resultMock = $this->createMock(Result::class);
         $resultMock
             ->expects(self::once())
-            ->method('rowCount')
-            ->willReturn($rowCount);
-
-        if ($result === null) {
-            $resultMock
-                ->expects(self::never())
-                ->method('fetchAssociative');
-        } else {
-            $resultMock
-                ->expects(self::once())
-                ->method('fetchAssociative')
-                ->willReturn($result);
-        }
+            ->method('fetchAssociative')
+            ->willReturn($result);
 
         $this->qbMock
             ->expects(self::once())

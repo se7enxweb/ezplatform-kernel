@@ -19,7 +19,8 @@ final class QueryRenderingExtensionTest extends FileSystemTwigIntegrationTestCas
         $fragmentHandler
             ->method('render')
             ->willReturnCallback(static function (...$args): string {
-                return var_export($args, true);
+                // since PHP 8.2 class names are exported with a leading backslash
+                return preg_replace('/^(\s*)\\\\(?=\w+\\\\)/m', '$1', var_export($args, true));
             });
 
         return [
