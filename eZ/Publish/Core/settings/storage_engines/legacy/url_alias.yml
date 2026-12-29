@@ -9,6 +9,7 @@ services:
         class: eZ\Publish\Core\Persistence\Legacy\Content\UrlAlias\Gateway\ExceptionConversion
         arguments:
             - "@ezpublish.persistence.legacy.url_alias.gateway.inner"
+            - "@ezpublish.persistence.legacy.extra_languages_guard"
 
     # To disable exception conversion layer override this alias so that it points to inner gateway
     ezpublish.persistence.legacy.url_alias.gateway:

@@ -46,6 +46,12 @@ services:
         lazy: true
         public: true # @todo should be private
 
+    ezpublish.persistence.legacy.extra_languages_guard:
+        class: eZ\Publish\Core\Persistence\Legacy\SharedDatabase\ExtraLanguagesGuard
+        arguments:
+            - '@ezpublish.api.storage_engine.legacy.connection'
+            - '@?ezpublish.cache_pool'
+
     ezpublish.api.storage_engine.legacy.connection: '@ezpublish.persistence.connection'
 
     ezpublish.spi.persistence.legacy.transactionhandler:
