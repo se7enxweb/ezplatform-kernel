@@ -198,6 +198,24 @@ class LegacyDFSClusterTest extends TestCase
     }
 
     /**
+     * The column is a boolean or a number, depending on who created the table, and PostgreSQL does not compare the two.
+     */
+    public function testExpiredIsReadAndNotComparedInTheQuery(): void
+    {
+        $this->urlDecoratorMock
+            ->method('decorate')
+            ->willReturn('prefix/my/file.png');
+        $this->qbMock
+            ->expects(self::exactly(2))
+            ->method('andWhere')
+            ->with(self::logicalNot(self::stringContains('expired')))
+            ->willReturnSelf();
+        $this->setupQueryBuilderLoad(['name_hash' => md5('prefix/my/file.png'), 'expired' => 1]);
+
+        self::assertFalse($this->handler->exists('my/file.png'));
+    }
+
+    /**
      * @return \PHPUnit\Framework\MockObject\MockObject
      */
     protected function createDbalStatementMock()
