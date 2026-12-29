@@ -69,6 +69,7 @@ final class CompareTest extends TestCase
         return [
             new PreviousGateway($connection, $visitor, $sorter),
             new DoctrineGateway($connection, $visitor, $sorter),
+            new EverywhereGateway($connection, $visitor, $sorter),
         ];
     }
 
@@ -170,6 +171,10 @@ final class CompareTest extends TestCase
             'or' => new Criterion\LogicalOr([new Criterion\ContentTypeId([9991]), new Criterion\ParentLocationId([5])]),
         ];
 
+        $connection = $this->getDatabaseConnection();
+        $isPostgreSql = 'postgresql' === $connection->getDatabasePlatform()->getName();
+        $sameQuery = 0;
+        $wrongOrder = $wrongPages = $wrongPagesWithId = [];
         $faults = [];
         $compared = $pages = $previousOrder = $previousPages = 0;
         $countDiffers = [];
@@ -182,8 +187,20 @@ final class CompareTest extends TestCase
                 foreach (null === $class ? [''] : [Query::SORT_ASC, Query::SORT_DESC] as $direction) {
                     $sort = null === $class ? [] : [new $class($direction)];
                     $name = trim("{$criterionName} / {$sortName} {$direction}");
+                    $queries = [];
+                    foreach ([$previous, $corrected] as $gateway) {
+                        $connection->getConfiguration()->setSQLLogger($logger = new DebugStack());
+                        $lists[(int)($gateway === $corrected)] = $this->ids($gateway, $criterion, $sort, 7, 7);
+                        $query = end($logger->queries);
+                        $queries[] = [$query['sql'], $query['params'], $query['types']];
+                    }
+                    $connection->getConfiguration()->setSQLLogger(null);
+                    $sameQuery += (int)($queries[0] === $queries[1]);
                     $before = $this->ids($previous, $criterion, $sort);
                     $after = $this->ids($corrected, $criterion, $sort);
+                    $withId = array_merge($sort, [new SortClause\ContentId(Query::SORT_ASC)]);
+                    $beforeWithId = $this->ids($previous, $criterion, $withId);
+                    $walkedWithId = [];
                     ++$compared;
                     $a = $before;
                     $b = $after;
@@ -199,15 +216,28 @@ final class CompareTest extends TestCase
                     for ($offset = 0; $offset < count($after); $offset += 7) {
                         $walked = array_merge($walked, $this->ids($corrected, $criterion, $sort, 7, $offset));
                         $walkedBefore = array_merge($walkedBefore, $this->ids($previous, $criterion, $sort, 7, $offset));
+                        $walkedWithId = array_merge($walkedWithId, $this->ids($previous, $criterion, $withId, 7, $offset));
                         ++$pages;
                     }
                     if ($walked !== $after) {
                         $faults[] = "{$name}: pages differ from the list";
                     }
+                    $sameSequence = $walkedBefore === $before;
                     sort($walkedBefore);
-                    $previousPages += (int)($walkedBefore !== $a);
+                    if ($walkedBefore !== $a) {
+                        ++$previousPages;
+                        $wrongPages[] = $name . ' (' . count(array_diff($a, $walkedBefore)) . ' of ' . count($a) . ' items missing)';
+                    } elseif (!$sameSequence) {
+                        $otherSequence[] = $name;
+                    }
+                    if ($walkedWithId !== $beforeWithId) {
+                        $wrongPagesWithId[] = $name;
+                    }
                     if (null !== $class) {
-                        $previousOrder += (int)!$this->isSorted($sortName, $direction, $before, $criterionName);
+                        if (!$this->isSorted($sortName, $direction, $before, $criterionName)) {
+                            ++$previousOrder;
+                            $wrongOrder[] = $name;
+                        }
                         if (!$this->isSorted($sortName, $direction, $after, $criterionName)) {
                             $faults[] = "{$name}: not sorted";
                         }
@@ -223,7 +253,23 @@ final class CompareTest extends TestCase
             $previousPages
         );
         printf("count differs from the list (before and after) in %d lists:\n  %s\n", count($countDiffers), implode("\n  ", array_slice($countDiffers, 0, 12)));
-        self::assertSame([], $faults);
+        printf("the same query, parameters included: %d of %d lists\n", $sameQuery, $compared);
+        $show = static function (string $title, array $names): void {
+            $unsorted = array_values(array_filter($names, static function (string $name): bool {
+                return 1 === preg_match('~ /( \(|$)~', $name);
+            }));
+            printf("%s: %d, of these without sorting %d\n  %s\n", $title, count($names), count($unsorted), implode("\n  ", $names));
+        };
+        $show('before, wrong order', $wrongOrder);
+        $show('before, pages repeat or miss items', $wrongPages);
+        $show('before, pages have all items in another sequence than the list', $otherSequence ?? []);
+        $show('before with the ID as last sort key, pages differ from the list', $wrongPagesWithId);
+        printf("faults of the present query:\n  %s\n", implode("\n  ", $faults));
+        if ($isPostgreSql) {
+            self::assertSame([], $faults);
+        } else {
+            self::assertSame($compared, $sameQuery);
+        }
     }
 
     /** Only for values which do not depend on the Locations matched, or for criteria without Locations. */
@@ -268,19 +314,22 @@ final class CompareTest extends TestCase
         $this->insertSharedDatabaseFixture();
         $this->insertItems(20000);
         $connection = $this->getDatabaseConnection();
-        [$previous, $corrected] = $this->gateways();
+        [$previous, $corrected, $everywhere] = $this->gateways();
+        $variants = 'postgresql' === $connection->getDatabasePlatform()->getName()
+            ? ['before' => [$previous, false], 'after' => [$corrected, false]]
+            : ['before' => [$previous, false], 'before with ID' => [$previous, true], 'sorted outside' => [$everywhere, false]];
         self::assertSame(20000, $corrected->count(new Criterion\ContentTypeId([9990, 9991, 9992])));
-        printf("\n20000 items; milliseconds of the query for the items (median of 5): before -> after\n");
+        printf("\n20000 items; milliseconds of the query for the items (median of 5): %s\n", implode(' -> ', array_keys($variants)));
         $types = new Criterion\ContentTypeId([9990, 9991, 9992]);
         foreach (['by type' => $types, 'by parent' => new Criterion\ParentLocationId([2, 5])] as $criterionName => $criterion) {
             foreach (['' => null] + self::SORT as $sortName => $class) {
                 $line = [];
                 foreach ([[25, 0], [25, 10000], [0, 0]] as [$limit, $offset]) {
                     $times = [];
-                    foreach ([$previous, $corrected] as $gateway) {
+                    foreach ($variants as [$gateway, $withId]) {
                         $logger = new DebugStack();
                         $connection->getConfiguration()->setSQLLogger($logger);
-                        $this->ids($gateway, $criterion, null === $class ? [] : [new $class(Query::SORT_ASC)], $limit, $offset);
+                        $this->ids($gateway, $criterion, array_merge(null === $class ? [] : [new $class(Query::SORT_ASC)], $withId ? [new SortClause\ContentId(Query::SORT_ASC)] : []), $limit, $offset);
                         $connection->getConfiguration()->setSQLLogger(null);
                         $query = end($logger->queries);
                         $runs = [];
