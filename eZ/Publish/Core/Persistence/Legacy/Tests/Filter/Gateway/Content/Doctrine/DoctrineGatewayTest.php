@@ -8,6 +8,7 @@ declare(strict_types=1);
 
 namespace eZ\Publish\Core\Persistence\Legacy\Tests\Filter\Gateway\Content\Doctrine;
 
+use Doctrine\DBAL\Logging\DebugStack;
 use eZ\Publish\API\Repository\Values\Content\Query;
 use eZ\Publish\API\Repository\Values\Content\Query\Criterion;
 use eZ\Publish\API\Repository\Values\Content\Query\SortClause;
@@ -58,6 +59,8 @@ final class DoctrineGatewayTest extends TestCase
      */
     public function testFindSortsAllPages(array $sorting, array $sortClauses): void
     {
+        $this->skipUnlessPostgreSql();
+
         $gateway = $this->createGateway();
         $criterion = new Criterion\ContentTypeId([self::CONTENT_TYPE_ID]);
         $expectedIds = $this->sortContentIds($sorting);
@@ -141,19 +144,69 @@ final class DoctrineGatewayTest extends TestCase
     }
 
     /**
-     * An alias within an expression cannot be moved to another query: the items are found as before, without an error.
-     *
-     * @dataProvider getDirections
+     * Only PostgreSQL loses the order of a subquery. Every other database gets the same query as ever.
      */
-    public function testFindWithSortingWhichCannotBeMoved(string $direction): void
+    public function testFindKeepsQueryOfOtherDatabases(): void
     {
-        if ('postgresql' === $this->getDatabaseConnection()->getDatabasePlatform()->getName()) {
-            self::markTestSkipped('PostgreSQL does not accept an alias within an expression to sort by');
+        $connection = $this->getDatabaseConnection();
+        if ('postgresql' === $connection->getDatabasePlatform()->getName()) {
+            self::markTestSkipped('PostgreSQL sorts in the outer query');
         }
+
+        $logger = new DebugStack();
+        $connection->getConfiguration()->setSQLLogger($logger);
+        $this->findIds(
+            $this->createGateway(),
+            new Criterion\ContentTypeId([self::CONTENT_TYPE_ID]),
+            [new SortClause\Location\Priority(Query::SORT_DESC)],
+            0,
+            0
+        );
+        $connection->getConfiguration()->setSQLLogger(null);
+
+        self::assertSame(
+            'SELECT DISTINCT content_id, content_type_id, content_current_version, content_initial_language_id, '
+                . 'content_language_mask, content_modified, content_name, content_owner_id, content_published, '
+                . 'content_remote_id, content_section_id, content_status, content_is_hidden, content_version_id, '
+                . 'content_version_no, content_version_creator_id, content_version_created, content_version_modified, '
+                . 'content_version_status, content_version_language_mask, content_version_initial_language_id, '
+                . 'content_main_location_id'
+                . ' FROM (SELECT DISTINCT content.id AS content_id, content.contentclass_id AS content_type_id, '
+                . 'content.current_version AS content_current_version, '
+                . 'content.initial_language_id AS content_initial_language_id, '
+                . 'content.language_mask AS content_language_mask, content.modified AS content_modified, '
+                . 'content.name AS content_name, content.owner_id AS content_owner_id, '
+                . 'content.published AS content_published, content.remote_id AS content_remote_id, '
+                . 'content.section_id AS content_section_id, content.status AS content_status, '
+                . 'content.is_hidden AS content_is_hidden, version.id AS content_version_id, '
+                . 'version.version AS content_version_no, version.creator_id AS content_version_creator_id, '
+                . 'version.created AS content_version_created, version.modified AS content_version_modified, '
+                . 'version.status AS content_version_status, version.language_mask AS content_version_language_mask, '
+                . 'version.initial_language_id AS content_version_initial_language_id, '
+                . 'main_location.main_node_id AS content_main_location_id, location.priority'
+                . ' FROM ezcontentobject content'
+                . ' INNER JOIN ezcontentobject_version version ON (content.id = version.contentobject_id) AND (content.current_version = version.version) AND (version.status = :dcValue1)'
+                . ' LEFT JOIN ezcontentobject_tree main_location ON (content.id = main_location.contentobject_id) AND (main_location.main_node_id = main_location.node_id)'
+                . ' INNER JOIN ezcontentclass content_type ON content.contentclass_id = content_type.id AND content_type.version = 0'
+                . ' INNER JOIN ezcontentobject_tree location ON content.id = location.contentobject_id'
+                . ' WHERE content_type.id IN (:dcValue2)'
+                . ' ORDER BY location.priority DESC) wrapped',
+            end($logger->queries)['sql']
+        );
+    }
+
+    /**
+     * Sorting which cannot be moved to the outer query stays where it is: the items are found as before, without
+     * an error.
+     *
+     * @dataProvider getSortingWhichCannotBeMoved
+     */
+    public function testFindWithSortingWhichCannotBeMoved(CustomSortClause $sortClause): void
+    {
+        $this->skipUnlessPostgreSql();
 
         $gateway = $this->createGateway();
         $criterion = new Criterion\ContentTypeId([self::CONTENT_TYPE_ID]);
-        $sortClause = new CustomSortClause('custom_sort + 1', $direction, 'location.sort_field AS custom_sort');
 
         $ids = $this->findIds($gateway, $criterion, [$sortClause], 0, 0);
         self::assertCount(count(self::CONTENT_IDS), $ids);
@@ -161,10 +214,12 @@ final class DoctrineGatewayTest extends TestCase
         self::assertCount(5, $this->findIds($gateway, $criterion, [$sortClause], 5, 5));
     }
 
-    public function getDirections(): iterable
+    public function getSortingWhichCannotBeMoved(): iterable
     {
-        yield 'ascending' => [Query::SORT_ASC];
-        yield 'descending' => [Query::SORT_DESC];
+        yield 'number of a column' => [new CustomSortClause('1', Query::SORT_DESC)];
+        yield 'place of empty values' => [
+            new CustomSortClause('location.sort_field DESC NULLS LAST, content.id', Query::SORT_ASC, 'location.sort_field'),
+        ];
     }
 
     /**
@@ -172,6 +227,8 @@ final class DoctrineGatewayTest extends TestCase
      */
     public function testFindSortsByMatchedLocations(): void
     {
+        $this->skipUnlessPostgreSql();
+
         $gateway = $this->createGateway();
         $criterion = new Criterion\LogicalAnd([
             new Criterion\ContentTypeId([self::CONTENT_TYPE_ID]),
@@ -195,6 +252,13 @@ final class DoctrineGatewayTest extends TestCase
             array_keys($priorities),
             $this->findIds($gateway, $criterion, [new SortClause\Location\Priority(Query::SORT_ASC)], 0, 0)
         );
+    }
+
+    private function skipUnlessPostgreSql(): void
+    {
+        if ('postgresql' !== $this->getDatabaseConnection()->getDatabasePlatform()->getName()) {
+            self::markTestSkipped('Only PostgreSQL sorts in the outer query');
+        }
     }
 
     private function createGateway(): DoctrineGateway

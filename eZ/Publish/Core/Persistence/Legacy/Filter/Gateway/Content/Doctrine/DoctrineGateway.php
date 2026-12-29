@@ -278,16 +278,20 @@ final class DoctrineGateway implements Gateway
     /**
      * Wrap query to avoid duplicate entries for multiple Locations.
      *
-     * The order of a subquery is not kept by the query around it, so the outer query sorts. It returns one row per
+     * PostgreSQL does not keep the order of the subquery, so the outer query sorts there. It returns one row per
      * Content item: an item with several values to sort by, e.g. priorities of its Locations, takes the place of the
      * first of them in the requested direction. Content ID comes last, so that pages neither repeat nor miss items.
+     *
+     * The other databases keep the order, and sorting in the outer query makes pages slower on MariaDB.
      */
     private function wrapMainQuery(FilteringQueryBuilder $query): QueryBuilder
     {
         $columns = array_keys(self::COLUMN_MAP);
-        $sorting = SortingParser::parse($query->getQueryPart('orderBy'), $query->getQueryPart('select'));
+        $sorting = 'postgresql' === $this->getDatabasePlatform()->getName()
+            ? SortingParser::parse($query->getQueryPart('orderBy'), $query->getQueryPart('select'))
+            : null;
         if (null === $sorting) {
-            // sorting of a project which cannot be moved to the outer query stays where it is
+            // another database, or sorting of a project which cannot be moved to the outer query
             return $this->connection->createQueryBuilder()
                 ->select($columns)
                 ->distinct()
@@ -298,7 +302,7 @@ final class DoctrineGateway implements Gateway
         $sortExpressions = $this->moveSorting($query, $sorting);
 
         // the outer query groups the rows, duplicates do not have to be removed twice
-        $query->distinct(false);
+        $query->resetQueryPart('distinct');
 
         $wrappedQuery = $this->connection->createQueryBuilder();
         $wrappedQuery
@@ -334,7 +338,8 @@ final class DoctrineGateway implements Gateway
                     $column = "filter_sort_{$position}";
                     $query->addSelect("({$expression}) AS {$column}");
                 }
-                $column = $this->getFirstValueExpression($column, $direction);
+                // the first value of the group; MIN and MAX do not accept every type which can be sorted, e.g. boolean
+                $column = "PERCENTILE_DISC(0) WITHIN GROUP (ORDER BY {$column} {$direction})";
             }
 
             // sorting by the same value again has no effect
@@ -343,18 +348,5 @@ final class DoctrineGateway implements Gateway
         $query->resetQueryPart('orderBy');
 
         return $sortExpressions + ['content_id' => 'ASC'];
-    }
-
-    /**
-     * Get an expression for the value of a group which comes first in the given direction.
-     */
-    private function getFirstValueExpression(string $column, string $direction): string
-    {
-        // MIN and MAX of PostgreSQL do not accept every type which can be sorted, e.g. boolean
-        if ('postgresql' === $this->getDatabasePlatform()->getName()) {
-            return "PERCENTILE_DISC(0) WITHIN GROUP (ORDER BY {$column} {$direction})";
-        }
-
-        return 'DESC' === $direction ? "MAX({$column})" : "MIN({$column})";
     }
 }
