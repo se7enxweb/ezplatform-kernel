@@ -40,6 +40,11 @@ final class DoctrineGatewayTest extends TestCase
         parent::setUp();
 
         $this->insertSharedDatabaseFixture();
+        $this->getDatabaseConnection()->insert('ezcontentclass', [
+            'id' => self::CONTENT_TYPE_ID,
+            'version' => 0,
+            'identifier' => 'sorted_item',
+        ]);
         foreach (self::CONTENT_IDS as $position => $contentId) {
             $this->insertContent($position, $contentId);
         }
