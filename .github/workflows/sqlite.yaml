@@ -121,6 +121,10 @@ jobs:
               run: php bin/console exponential:sqlite:repair-keys | grep 'nothing to repair'
 
             - name: Tests of the installer and the command
+              env:
+                  # as in phpunit.xml; the helper also looks for a class that the class map of Exponential 6.0.14 lists
+                  # without having its file
+                  SYMFONY_DEPRECATIONS_HELPER: disabled
               run: |
                   cat > ../bootstrap.php <<'PHP'
                   <?php
