@@ -103,6 +103,9 @@ final class CompareTest extends TestCase
             }
         };
         $connection->beginTransaction();
+        foreach ([9990, 9991, 9992] as $typeId) {
+            $connection->insert('ezcontentclass', ['id' => $typeId, 'version' => 0, 'identifier' => "type_{$typeId}"]);
+        }
         mt_srand(7);
         $ids = range(100001, 100000 + $count);
         for ($i = $count - 1; $i > 0; --$i) {
@@ -139,7 +142,8 @@ final class CompareTest extends TestCase
         $flush();
         $connection->commit();
         $platform = $connection->getDatabasePlatform()->getName();
-        foreach (array_keys($rows) as $table) {
+        // SQLite would keep a table of its own, which the import of the schema for the next test cannot read
+        foreach ('sqlite' === $platform ? [] : array_keys($rows) as $table) {
             $connection->executeQuery(('mysql' === $platform ? 'ANALYZE TABLE ' : 'ANALYZE ') . $table)->fetchAll();
         }
     }
@@ -172,6 +176,8 @@ final class CompareTest extends TestCase
         foreach ($criteria as $criterionName => $criterion) {
             $total = $corrected->count($criterion);
             self::assertSame($previous->count($criterion), $total);
+            self::assertSame('none' === $criterionName, 0 === $total, "{$criterionName}: {$total} items");
+            printf("%s: %d items\n", $criterionName, $total);
             foreach (['' => null] + self::SORT as $sortName => $class) {
                 foreach (null === $class ? [''] : [Query::SORT_ASC, Query::SORT_DESC] as $direction) {
                     $sort = null === $class ? [] : [new $class($direction)];
@@ -263,6 +269,7 @@ final class CompareTest extends TestCase
         $this->insertItems(20000);
         $connection = $this->getDatabaseConnection();
         [$previous, $corrected] = $this->gateways();
+        self::assertSame(20000, $corrected->count(new Criterion\ContentTypeId([9990, 9991, 9992])));
         printf("\n20000 items; milliseconds of the query for the items (median of 5): before -> after\n");
         $types = new Criterion\ContentTypeId([9990, 9991, 9992]);
         foreach (['by type' => $types, 'by parent' => new Criterion\ParentLocationId([2, 5])] as $criterionName => $criterion) {
