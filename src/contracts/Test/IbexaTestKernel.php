@@ -219,6 +219,8 @@ class IbexaTestKernel extends Kernel
         }
 
         $container->setDefinition(LocalAdapter::class, new Definition(MemoryAdapter::class));
+        // The files of the default file system: without a project there is no directory for them
+        $container->setDefinition('ezpublish.core.io.flysystem.default_adapter', new Definition(MemoryAdapter::class));
     }
 
     private static function createPublicAliasesForServicesUnderTest(ContainerBuilder $container): void
