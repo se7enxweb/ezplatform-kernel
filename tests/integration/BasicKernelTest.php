@@ -8,8 +8,12 @@ declare(strict_types=1);
 
 namespace Ibexa\Tests\Integration\Core;
 
+use Doctrine\DBAL\Connection;
 use eZ\Publish\API\Repository\Repository;
 use Ibexa\Contracts\Core\Test\IbexaKernelTestCase;
+use Symfony\Bundle\FrameworkBundle\Console\Application;
+use Symfony\Component\Console\Event\ConsoleCommandEvent;
+use Symfony\Component\Console\Tester\ApplicationTester;
 
 /**
  * @coversNothing
@@ -35,5 +39,33 @@ final class BasicKernelTest extends IbexaKernelTestCase
         $router = self::getContainer()->get('router');
         $router->match('/');
         $this->expectNotToPerformAssertions();
+    }
+
+    /**
+     * Doctrine would remove the tables of Exponential, see SharedDatabaseCommandListener.
+     */
+    public function testCommandStopsOnDatabaseOfExponential(): void
+    {
+        $connection = self::getContainer()->get('doctrine')->getConnection();
+        self::assertInstanceOf(Connection::class, $connection);
+        $connection->beginTransaction();
+        try {
+            $connection->executeStatement('DELETE FROM ezsite_data');
+            $connection->insert('ezsite_data', ['name' => 'ezpublish-version', 'value' => '6.0.0']);
+
+            self::assertNotNull(self::$kernel);
+            $application = new Application(self::$kernel);
+            $application->setAutoExit(false);
+            $tester = new ApplicationTester($application);
+            $tester->run(['command' => 'doctrine:schema:update', '--complete' => true, '--dump-sql' => true]);
+
+            self::assertSame(ConsoleCommandEvent::RETURN_CODE_DISABLED, $tester->getStatusCode(), $tester->getDisplay());
+            self::assertStringContainsString('Exponential uses this database too', $tester->getDisplay());
+
+            $tester->run(['command' => 'doctrine:schema:update', '--dump-sql' => true]);
+            self::assertStringNotContainsString('was not run', $tester->getDisplay());
+        } finally {
+            $connection->rollBack();
+        }
     }
 }
