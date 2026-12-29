@@ -152,7 +152,7 @@ class UserServiceTest extends BaseTest
      * Test for the loadUserGroupByRemoteId() method.
      *
      * @covers \eZ\Publish\API\Repository\UserService::loadUserGroupByRemoteId()
-     * @depends \eZ\Publish\API\Repository\Tests\UserServiceTest::testLoadUserGroupByRemoteId
+     * @depends eZ\Publish\API\Repository\Tests\UserServiceTest::testLoadUserGroupByRemoteId
      */
     public function testLoadUserGroupByRemoteIdThrowsNotFoundException(): void
     {
