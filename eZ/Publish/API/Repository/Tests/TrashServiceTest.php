@@ -808,11 +808,7 @@ class TrashServiceTest extends BaseTrashServiceTest
 
         // Create a search query for all trashed items
         $query = new Query();
-        $query->filter = new Criterion\LogicalAnd(
-            [
-                new Criterion\Field('title', Criterion\Operator::LIKE, '*'),
-            ]
-        );
+        $this->assertCount(4, $trashService->findTrashItems($query)->items);
 
         // Create a user in the Editor user group.
         $user = $this->createUserVersion1();
