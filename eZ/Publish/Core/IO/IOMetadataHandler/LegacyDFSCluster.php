@@ -76,6 +76,8 @@ class LegacyDFSCluster implements IOMetadataHandler
                 'size' => $params['size'],
                 'scope' => $params['scope'],
                 'datatype' => $params['datatype'],
+                // Exponential keeps the row of a file it deletes, with expired = 1
+                'expired' => 0,
             ], [
                 'name_hash' => $params['name_hash'],
             ]);
@@ -120,34 +122,12 @@ class LegacyDFSCluster implements IOMetadataHandler
     {
         $path = (string)$this->addPrefix($spiBinaryFileId);
 
-        $queryBuilder = $this->db->createQueryBuilder();
-        $result = $queryBuilder
-            ->select(
-                'e.name_hash',
-                'e.name',
-                'e.name_trunk',
-                'e.datatype',
-                'e.scope',
-                'e.size',
-                'e.mtime',
-                'e.expired',
-                'e.status',
-            )
-            ->from('ezdfsfile', 'e')
-            ->andWhere('e.name_hash = :name_hash')
-            ->andWhere('e.expired != true')
-            ->andWhere('e.mtime > 0')
-            ->setParameter('name_hash', md5($path))
-            ->execute()
-        ;
-
-        if ($result->rowCount() === 0) {
+        $row = $this->fetchRow($path);
+        if ($row === null) {
             throw new BinaryFileNotFoundException($path);
         }
 
-        $row = $result->fetchAssociative() + ['id' => $spiBinaryFileId];
-
-        return $this->mapArrayToSPIBinaryFile($row);
+        return $this->mapArrayToSPIBinaryFile($row + ['id' => $spiBinaryFileId]);
     }
 
     /**
@@ -164,28 +144,7 @@ class LegacyDFSCluster implements IOMetadataHandler
     {
         $path = (string)$this->addPrefix($spiBinaryFileId);
 
-        $queryBuilder = $this->db->createQueryBuilder();
-        $result = $queryBuilder
-            ->select(
-                'e.name_hash',
-                'e.name',
-                'e.name_trunk',
-                'e.datatype',
-                'e.scope',
-                'e.size',
-                'e.mtime',
-                'e.expired',
-                'e.status',
-            )
-            ->from('ezdfsfile', 'e')
-            ->andWhere('e.name_hash = :name_hash')
-            ->andWhere('e.expired != true')
-            ->andWhere('e.mtime > 0')
-            ->setParameter('name_hash', md5($path))
-            ->execute()
-        ;
-
-        return $result->rowCount() === 1;
+        return $this->fetchRow($path) !== null;
     }
 
     /**
@@ -251,22 +210,10 @@ class LegacyDFSCluster implements IOMetadataHandler
 
     public function getMimeType($spiBinaryFileId)
     {
-        $queryBuilder = $this->db->createQueryBuilder();
-        $result = $queryBuilder
-            ->select('e.datatype')
-            ->from('ezdfsfile', 'e')
-            ->andWhere('e.name_hash = :name_hash')
-            ->andWhere('e.expired != true')
-            ->andWhere('e.mtime > 0')
-            ->setParameter('name_hash', md5($this->addPrefix($spiBinaryFileId)))
-            ->execute()
-        ;
-
-        if ($result->rowCount() == 0) {
+        $row = $this->fetchRow((string)$this->addPrefix($spiBinaryFileId));
+        if ($row === null) {
             throw new BinaryFileNotFoundException($spiBinaryFileId);
         }
-
-        $row = $result->fetchAssociative();
 
         return $row['datatype'];
     }
@@ -322,5 +269,43 @@ class LegacyDFSCluster implements IOMetadataHandler
         $spiBinaryFile->mimeType = $binaryFileCreateStruct->mimeType;
 
         return $spiBinaryFile;
+    }
+
+    /**
+     * Returns the row of a file, or null if there is none or the file is expired.
+     *
+     * "expired" is not a condition of the query: in the table of the platform it is a boolean, in the one Exponential
+     * creates a number, and PostgreSQL does not compare a number with a boolean.
+     *
+     * @return array<string, mixed>|null
+     *
+     * @throws \Doctrine\DBAL\DBALException Any unhandled DBAL exception
+     */
+    private function fetchRow(string $path): ?array
+    {
+        $queryBuilder = $this->db->createQueryBuilder();
+        $result = $queryBuilder
+            ->select(
+                'e.name_hash',
+                'e.name',
+                'e.name_trunk',
+                'e.datatype',
+                'e.scope',
+                'e.size',
+                'e.mtime',
+                'e.expired',
+                'e.status',
+            )
+            ->from('ezdfsfile', 'e')
+            ->andWhere('e.name_hash = :name_hash')
+            ->andWhere('e.mtime > 0')
+            ->setParameter('name_hash', md5($path))
+            ->execute()
+        ;
+
+        // Not rowCount(): for a SELECT it is only defined on some databases, on SQLite it is always 0
+        $row = $result->fetchAssociative();
+
+        return $row === false || !empty($row['expired']) ? null : $row;
     }
 }
