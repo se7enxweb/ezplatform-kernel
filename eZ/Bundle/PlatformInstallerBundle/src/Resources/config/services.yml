@@ -33,3 +33,14 @@ services:
             $passwordHashService: '@eZ\Publish\API\Repository\PasswordHashService'
         tags:
             - { name: console.command }
+
+    EzSystems\PlatformInstallerBundle\Sqlite\KeyRepair:
+        arguments:
+            $connection: "@ezpublish.persistence.connection"
+            $schemaBuilder: '@EzSystems\DoctrineSchema\API\Builder\SchemaBuilder'
+
+    EzSystems\PlatformInstallerBundle\Command\RepairSqliteKeysCommand:
+        arguments:
+            $keyRepair: '@EzSystems\PlatformInstallerBundle\Sqlite\KeyRepair'
+        tags:
+            - { name: console.command }
