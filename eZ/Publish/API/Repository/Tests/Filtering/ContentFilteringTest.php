@@ -404,6 +404,105 @@ final class ContentFilteringTest extends BaseRepositoryFilteringTestCase
         }
     }
 
+    /**
+     * @dataProvider getListOfSupportedSortClauses
+     *
+     * @throws \eZ\Publish\API\Repository\Exceptions\Exception
+     */
+    public function testPagesWithSortClausesAddUpToWholeList(string $sortClauseFQCN): void
+    {
+        $parentFolder = $this->contentProvider->createSharedContentStructure();
+        $parentLocationId = $parentFolder->contentInfo->mainLocationId;
+
+        foreach ([Query::SORT_ASC, Query::SORT_DESC] as $direction) {
+            $filter = new Filter(
+                new Criterion\LogicalOr([
+                    new Criterion\ParentLocationId($parentLocationId),
+                    new Criterion\ParentLocationId(2),
+                ]),
+                [new $sortClauseFQCN($direction)]
+            );
+            $wholeList = $this->find($filter, []);
+            $ids = $this->getContentIds($wholeList);
+            self::assertSame($wholeList->getTotalCount(), count($ids));
+            self::assertSame(array_unique($ids), $ids);
+
+            $idsOfPages = [];
+            for ($offset = 0; $offset < count($ids); $offset += 2) {
+                $page = $this->find($filter->sliceBy(2, $offset), []);
+                self::assertSame(count($ids), $page->getTotalCount());
+                $idsOfPages = array_merge($idsOfPages, $this->getContentIds($page));
+            }
+            self::assertSame($ids, $idsOfPages);
+        }
+    }
+
+    /**
+     * A Content item with several Locations is found once, at the place of the first of them.
+     *
+     * @throws \eZ\Publish\API\Repository\Exceptions\Exception
+     */
+    public function testFindSortsByPriorityOfSeveralLocations(): void
+    {
+        $locationService = $this->getRepository(false)->getLocationService();
+        $parentLocationId = $this->createFolder(['eng-GB' => 'Parent'], 2)->contentInfo->mainLocationId;
+        $otherParentLocationId = $this->createFolder(['eng-GB' => 'Other'], 2)->contentInfo->mainLocationId;
+
+        $ids = [];
+        foreach (['low and high' => [1, 9], 'middle' => [5], 'above middle' => [6]] as $name => $priorities) {
+            $contentInfo = $this->createFolder(['eng-GB' => $name], $parentLocationId)->contentInfo;
+            $ids[$name] = $contentInfo->id;
+            if (isset($priorities[1])) {
+                $locationService->createLocation(
+                    $contentInfo,
+                    $locationService->newLocationCreateStruct($otherParentLocationId)
+                );
+            }
+            foreach ($locationService->loadLocations($contentInfo) as $location) {
+                $locationUpdate = $locationService->newLocationUpdateStruct();
+                $locationUpdate->priority = $priorities[$location->id === $contentInfo->mainLocationId ? 0 : 1];
+                $locationService->updateLocation($location, $locationUpdate);
+            }
+        }
+
+        $expectedNames = [
+            Query::SORT_ASC => ['low and high', 'middle', 'above middle'],
+            Query::SORT_DESC => ['low and high', 'above middle', 'middle'],
+        ];
+        foreach ($expectedNames as $direction => $names) {
+            $contentList = $this->find(
+                new Filter(
+                    new Criterion\ParentLocationId([$parentLocationId, $otherParentLocationId]),
+                    [new SortClause\Location\Priority($direction)]
+                ),
+                []
+            );
+            self::assertSame(3, $contentList->getTotalCount());
+            self::assertSame(
+                array_map(
+                    static function (string $name) use ($ids): int {
+                        return $ids[$name];
+                    },
+                    $names
+                ),
+                $this->getContentIds($contentList)
+            );
+        }
+    }
+
+    /**
+     * @return int[]
+     */
+    private function getContentIds(iterable $contentList): array
+    {
+        $ids = [];
+        foreach ($contentList as $content) {
+            $ids[] = $content->id;
+        }
+
+        return $ids;
+    }
+
     public function getListOfSupportedSortClauses(): iterable
     {
         yield 'Content\\Id' => [SortClause\ContentId::class];
