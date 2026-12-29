@@ -1,0 +1,161 @@
+diff --git a/eZ/Publish/Core/IO/IOMetadataHandler/LegacyDFSCluster.php b/eZ/Publish/Core/IO/IOMetadataHandler/LegacyDFSCluster.php
+index 7a6514e..3766337 100644
+--- a/eZ/Publish/Core/IO/IOMetadataHandler/LegacyDFSCluster.php
++++ b/eZ/Publish/Core/IO/IOMetadataHandler/LegacyDFSCluster.php
+@@ -122,30 +122,8 @@ class LegacyDFSCluster implements IOMetadataHandler
+     {
+         $path = (string)$this->addPrefix($spiBinaryFileId);
+ 
+-        $queryBuilder = $this->db->createQueryBuilder();
+-        $result = $queryBuilder
+-            ->select(
+-                'e.name_hash',
+-                'e.name',
+-                'e.name_trunk',
+-                'e.datatype',
+-                'e.scope',
+-                'e.size',
+-                'e.mtime',
+-                'e.expired',
+-                'e.status',
+-            )
+-            ->from('ezdfsfile', 'e')
+-            ->andWhere('e.name_hash = :name_hash')
+-            ->andWhere('e.expired != true')
+-            ->andWhere('e.mtime > 0')
+-            ->setParameter('name_hash', md5($path))
+-            ->execute()
+-        ;
+-
+-        // Not rowCount(): for a SELECT it is only defined on some databases, on SQLite it is always 0
+-        $row = $result->fetchAssociative();
+-        if ($row === false) {
++        $row = $this->fetchRow($path);
++        if ($row === null) {
+             throw new BinaryFileNotFoundException($path);
+         }
+ 
+@@ -166,28 +144,7 @@ class LegacyDFSCluster implements IOMetadataHandler
+     {
+         $path = (string)$this->addPrefix($spiBinaryFileId);
+ 
+-        $queryBuilder = $this->db->createQueryBuilder();
+-        $result = $queryBuilder
+-            ->select(
+-                'e.name_hash',
+-                'e.name',
+-                'e.name_trunk',
+-                'e.datatype',
+-                'e.scope',
+-                'e.size',
+-                'e.mtime',
+-                'e.expired',
+-                'e.status',
+-            )
+-            ->from('ezdfsfile', 'e')
+-            ->andWhere('e.name_hash = :name_hash')
+-            ->andWhere('e.expired != true')
+-            ->andWhere('e.mtime > 0')
+-            ->setParameter('name_hash', md5($path))
+-            ->execute()
+-        ;
+-
+-        return $result->fetchAssociative() !== false;
++        return $this->fetchRow($path) !== null;
+     }
+ 
+     /**
+@@ -253,19 +210,8 @@ class LegacyDFSCluster implements IOMetadataHandler
+ 
+     public function getMimeType($spiBinaryFileId)
+     {
+-        $queryBuilder = $this->db->createQueryBuilder();
+-        $result = $queryBuilder
+-            ->select('e.datatype')
+-            ->from('ezdfsfile', 'e')
+-            ->andWhere('e.name_hash = :name_hash')
+-            ->andWhere('e.expired != true')
+-            ->andWhere('e.mtime > 0')
+-            ->setParameter('name_hash', md5($this->addPrefix($spiBinaryFileId)))
+-            ->execute()
+-        ;
+-
+-        $row = $result->fetchAssociative();
+-        if ($row === false) {
++        $row = $this->fetchRow((string)$this->addPrefix($spiBinaryFileId));
++        if ($row === null) {
+             throw new BinaryFileNotFoundException($spiBinaryFileId);
+         }
+ 
+@@ -324,4 +270,42 @@ class LegacyDFSCluster implements IOMetadataHandler
+ 
+         return $spiBinaryFile;
+     }
++
++    /**
++     * Returns the row of a file, or null if there is none or the file is expired.
++     *
++     * "expired" is not a condition of the query: in the table of the platform it is a boolean, in the one Exponential
++     * creates a number, and PostgreSQL does not compare a number with a boolean.
++     *
++     * @return array<string, mixed>|null
++     *
++     * @throws \Doctrine\DBAL\DBALException Any unhandled DBAL exception
++     */
++    private function fetchRow(string $path): ?array
++    {
++        $queryBuilder = $this->db->createQueryBuilder();
++        $result = $queryBuilder
++            ->select(
++                'e.name_hash',
++                'e.name',
++                'e.name_trunk',
++                'e.datatype',
++                'e.scope',
++                'e.size',
++                'e.mtime',
++                'e.expired',
++                'e.status',
++            )
++            ->from('ezdfsfile', 'e')
++            ->andWhere('e.name_hash = :name_hash')
++            ->andWhere('e.mtime > 0')
++            ->setParameter('name_hash', md5($path))
++            ->execute()
++        ;
++
++        // Not rowCount(): for a SELECT it is only defined on some databases, on SQLite it is always 0
++        $row = $result->fetchAssociative();
++
++        return $row === false || !empty($row['expired']) ? null : $row;
++    }
+ }
+diff --git a/eZ/Publish/Core/IO/Tests/IOMetadataHandler/LegacyDFSClusterTest.php b/eZ/Publish/Core/IO/Tests/IOMetadataHandler/LegacyDFSClusterTest.php
+index ff6f8c9..2a1544c 100644
+--- a/eZ/Publish/Core/IO/Tests/IOMetadataHandler/LegacyDFSClusterTest.php
++++ b/eZ/Publish/Core/IO/Tests/IOMetadataHandler/LegacyDFSClusterTest.php
+@@ -197,6 +197,24 @@ class LegacyDFSClusterTest extends TestCase
+         $this->handler->deleteDirectory('images/_alias/subfolder/');
+     }
+ 
++    /**
++     * The column is a boolean or a number, depending on who created the table, and PostgreSQL does not compare the two.
++     */
++    public function testExpiredIsReadAndNotComparedInTheQuery(): void
++    {
++        $this->urlDecoratorMock
++            ->method('decorate')
++            ->willReturn('prefix/my/file.png');
++        $this->qbMock
++            ->expects(self::exactly(2))
++            ->method('andWhere')
++            ->with(self::logicalNot(self::stringContains('expired')))
++            ->willReturnSelf();
++        $this->setupQueryBuilderLoad(['name_hash' => md5('prefix/my/file.png'), 'expired' => 1]);
++
++        self::assertFalse($this->handler->exists('my/file.png'));
++    }
++
+     /**
+      * @return \PHPUnit\Framework\MockObject\MockObject
+      */

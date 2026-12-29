@@ -1,0 +1,549 @@
+diff --git a/eZ/Bundle/EzPublishCoreBundle/Command/CleanupVersionsCommand.php b/eZ/Bundle/EzPublishCoreBundle/Command/CleanupVersionsCommand.php
+index 27f2f33..3d9018d 100644
+--- a/eZ/Bundle/EzPublishCoreBundle/Command/CleanupVersionsCommand.php
++++ b/eZ/Bundle/EzPublishCoreBundle/Command/CleanupVersionsCommand.php
+@@ -7,6 +7,7 @@
+ namespace eZ\Bundle\EzPublishCoreBundle\Command;
+ 
+ use Doctrine\DBAL\Connection;
++use Doctrine\DBAL\ParameterType;
+ use Exception;
+ use eZ\Bundle\EzPublishCoreBundle\ApiLoader\RepositoryConfigurationProvider;
+ use eZ\Publish\API\Repository\Repository;
+@@ -253,7 +254,8 @@ EOT
+                 ->join('c', 'ezcontentclass', 'cl', 'cl.id = c.contentclass_id')
+                 ->groupBy('c.id', 'v.status')
+                 ->having('count(c.id) > :keep');
+-        $query->setParameter('keep', $keep);
++        // As text, the number would be larger than every count on SQLite
++        $query->setParameter('keep', (int)$keep, ParameterType::INTEGER);
+ 
+         if ($status !== self::VERSION_ALL) {
+             $query->where('v.status = :status');
+diff --git a/eZ/Bundle/EzPublishCoreBundle/Tests/Command/CleanupVersionsCommandTest.php b/eZ/Bundle/EzPublishCoreBundle/Tests/Command/CleanupVersionsCommandTest.php
+new file mode 100644
+index 0000000..47a866b
+--- /dev/null
++++ b/eZ/Bundle/EzPublishCoreBundle/Tests/Command/CleanupVersionsCommandTest.php
+@@ -0,0 +1,65 @@
++<?php
++
++/**
++ * @copyright Copyright (C) Ibexa AS. All rights reserved.
++ * @license For full copyright and license information view LICENSE file distributed with this source code.
++ */
++declare(strict_types=1);
++
++namespace eZ\Bundle\EzPublishCoreBundle\Tests\Command;
++
++use Closure;
++use eZ\Bundle\EzPublishCoreBundle\ApiLoader\RepositoryConfigurationProvider;
++use eZ\Bundle\EzPublishCoreBundle\Command\CleanupVersionsCommand;
++use eZ\Publish\API\Repository\Repository;
++use eZ\Publish\Core\Persistence\Legacy\Tests\TestCase;
++
++/**
++ * @covers \eZ\Bundle\EzPublishCoreBundle\Command\CleanupVersionsCommand
++ */
++final class CleanupVersionsCommandTest extends TestCase
++{
++    public function testContentWithMoreVersionsThanKeptIsFound(): void
++    {
++        $connection = $this->getDatabaseConnection();
++        $connection->insert('ezcontentclass', ['id' => 4, 'identifier' => 'user']);
++        foreach ([11 => 2, 14 => 1] as $contentId => $versionCount) {
++            $connection->insert('ezcontentobject', ['id' => $contentId, 'contentclass_id' => 4]);
++            for ($versionNo = 1; $versionNo <= $versionCount; ++$versionNo) {
++                $connection->insert('ezcontentobject_version', [
++                    'contentobject_id' => $contentId,
++                    'version' => $versionNo,
++                    // archived
++                    'status' => 3,
++                ]);
++            }
++        }
++
++        self::assertSame([11, 14], $this->findContent(0));
++        self::assertSame([11], $this->findContent(1));
++        self::assertSame([], $this->findContent(2));
++    }
++
++    /**
++     * @return int[]
++     */
++    private function findContent(int $keep): array
++    {
++        $command = new CleanupVersionsCommand(
++            $this->createMock(Repository::class),
++            $this->createMock(RepositoryConfigurationProvider::class),
++            $this->getDatabaseConnection()
++        );
++        $find = Closure::bind(
++            function (int $keep): array {
++                return $this->getObjectsIds($keep, CleanupVersionsCommand::VERSION_ARCHIVED);
++            },
++            $command,
++            CleanupVersionsCommand::class
++        );
++        $ids = array_map('intval', $find($keep));
++        sort($ids);
++
++        return $ids;
++    }
++}
+diff --git a/eZ/Bundle/EzPublishCoreBundle/Tests/Imagine/VariationPurger/LegacyStorageImageFileRowReaderTest.php b/eZ/Bundle/EzPublishCoreBundle/Tests/Imagine/VariationPurger/LegacyStorageImageFileRowReaderTest.php
+new file mode 100644
+index 0000000..b28c4b5
+--- /dev/null
++++ b/eZ/Bundle/EzPublishCoreBundle/Tests/Imagine/VariationPurger/LegacyStorageImageFileRowReaderTest.php
+@@ -0,0 +1,35 @@
++<?php
++
++/**
++ * @copyright Copyright (C) Ibexa AS. All rights reserved.
++ * @license For full copyright and license information view LICENSE file distributed with this source code.
++ */
++declare(strict_types=1);
++
++namespace eZ\Bundle\EzPublishCoreBundle\Tests\Imagine\VariationPurger;
++
++use Doctrine\DBAL\DriverManager;
++use eZ\Bundle\EzPublishCoreBundle\Imagine\VariationPurger\LegacyStorageImageFileRowReader;
++use PHPUnit\Framework\TestCase;
++
++/**
++ * Runs on a real database: SQLite does not report how many rows a SELECT found.
++ */
++final class LegacyStorageImageFileRowReaderTest extends TestCase
++{
++    public function testRowsAreCountedAndRead(): void
++    {
++        $connection = DriverManager::getConnection(['url' => 'sqlite:///:memory:']);
++        $connection->executeStatement('CREATE TABLE ezimagefile (filepath TEXT NOT NULL)');
++        $connection->insert('ezimagefile', ['filepath' => 'var/images/a.png']);
++        $connection->insert('ezimagefile', ['filepath' => 'var/images/b.png']);
++
++        $reader = new LegacyStorageImageFileRowReader($connection);
++        $reader->init();
++
++        self::assertSame(2, $reader->getCount());
++        self::assertSame('var/images/a.png', $reader->getRow());
++        self::assertSame('var/images/b.png', $reader->getRow());
++        self::assertFalse($reader->getRow());
++    }
++}
+diff --git a/eZ/Bundle/EzPublishIOBundle/Tests/Migration/FileLister/FileRowReader/LegacyStorageFileRowReaderTest.php b/eZ/Bundle/EzPublishIOBundle/Tests/Migration/FileLister/FileRowReader/LegacyStorageFileRowReaderTest.php
+new file mode 100644
+index 0000000..88933d3
+--- /dev/null
++++ b/eZ/Bundle/EzPublishIOBundle/Tests/Migration/FileLister/FileRowReader/LegacyStorageFileRowReaderTest.php
+@@ -0,0 +1,57 @@
++<?php
++
++/**
++ * @copyright Copyright (C) Ibexa AS. All rights reserved.
++ * @license For full copyright and license information view LICENSE file distributed with this source code.
++ */
++declare(strict_types=1);
++
++namespace eZ\Bundle\EzPublishIOBundle\Tests\Migration\FileLister\FileRowReader;
++
++use Doctrine\DBAL\DriverManager;
++use eZ\Bundle\EzPublishIOBundle\Migration\FileLister\FileRowReader\LegacyStorageBinaryFileRowReader;
++use eZ\Bundle\EzPublishIOBundle\Migration\FileLister\FileRowReader\LegacyStorageFileRowReader;
++use eZ\Bundle\EzPublishIOBundle\Migration\FileLister\FileRowReader\LegacyStorageMediaFileRowReader;
++use PHPUnit\Framework\TestCase;
++
++/**
++ * Runs on a real database: SQLite does not report how many rows a SELECT found.
++ */
++final class LegacyStorageFileRowReaderTest extends TestCase
++{
++    /**
++     * @dataProvider provideReaders
++     *
++     * @param class-string<LegacyStorageFileRowReader> $class
++     */
++    public function testRowsAreCountedAndRead(
++        string $class,
++        string $table
++    ): void {
++        $connection = DriverManager::getConnection(['url' => 'sqlite:///:memory:']);
++        $connection->executeStatement("CREATE TABLE $table (filename TEXT NOT NULL, mime_type TEXT NOT NULL)");
++
++        $reader = new $class($connection);
++        $reader->init();
++        self::assertSame(0, $reader->getCount());
++
++        $connection->insert($table, ['filename' => 'a.pdf', 'mime_type' => 'application/pdf']);
++        $connection->insert($table, ['filename' => 'b.mp4', 'mime_type' => 'video/mp4']);
++
++        $reader->init();
++        self::assertSame(2, $reader->getCount());
++        self::assertSame('application/a.pdf', $reader->getRow());
++        self::assertSame(2, $reader->getCount());
++        self::assertSame('video/b.mp4', $reader->getRow());
++        self::assertNull($reader->getRow());
++    }
++
++    /**
++     * @return iterable<string, array{class-string, string}>
++     */
++    public static function provideReaders(): iterable
++    {
++        yield 'files' => [LegacyStorageBinaryFileRowReader::class, 'ezbinaryfile'];
++        yield 'media' => [LegacyStorageMediaFileRowReader::class, 'ezmedia'];
++    }
++}
+diff --git a/eZ/Publish/Core/IO/Tests/IOMetadataHandler/LegacyDFSClusterDatabaseTest.php b/eZ/Publish/Core/IO/Tests/IOMetadataHandler/LegacyDFSClusterDatabaseTest.php
+new file mode 100644
+index 0000000..c29d666
+--- /dev/null
++++ b/eZ/Publish/Core/IO/Tests/IOMetadataHandler/LegacyDFSClusterDatabaseTest.php
+@@ -0,0 +1,100 @@
++<?php
++
++/**
++ * @copyright Copyright (C) Ibexa AS. All rights reserved.
++ * @license For full copyright and license information view LICENSE file distributed with this source code.
++ */
++declare(strict_types=1);
++
++namespace eZ\Publish\Core\IO\Tests\IOMetadataHandler;
++
++use DateTime;
++use Doctrine\DBAL\Connection;
++use Doctrine\DBAL\DriverManager;
++use eZ\Publish\SPI\IO\BinaryFileCreateStruct;
++use eZ\Publish\Core\IO\Exception\BinaryFileNotFoundException;
++use eZ\Publish\Core\IO\IOMetadataHandler\LegacyDFSCluster;
++use PHPUnit\Framework\TestCase;
++
++/**
++ * Runs the file cluster on a real database: SQLite does not report how many rows a SELECT found.
++ */
++final class LegacyDFSClusterDatabaseTest extends TestCase
++{
++    /** @var Connection */
++    private $connection;
++
++    /** @var LegacyDFSCluster */
++    private $handler;
++
++    protected function setUp(): void
++    {
++        $this->connection = DriverManager::getConnection(['url' => 'sqlite:///:memory:']);
++        $this->connection->executeStatement(
++            'CREATE TABLE ezdfsfile (name_hash VARCHAR(34) PRIMARY KEY NOT NULL, name TEXT NOT NULL, '
++            . 'name_trunk TEXT NOT NULL, datatype VARCHAR(255) NOT NULL, scope VARCHAR(25) NOT NULL, '
++            . 'size BIGINT NOT NULL DEFAULT 0, mtime INTEGER NOT NULL DEFAULT 0, expired BOOLEAN NOT NULL DEFAULT 0, '
++            . 'status BOOLEAN NOT NULL DEFAULT 0)'
++        );
++        $this->handler = new LegacyDFSCluster($this->connection);
++
++        $this->store(123, 1307155200);
++    }
++
++    public function testAStoredFileIsFound(): void
++    {
++        self::assertTrue($this->handler->exists('images/a.png'));
++        self::assertSame('image/png', $this->handler->getMimeType('images/a.png'));
++
++        $file = $this->handler->load('images/a.png');
++        self::assertSame('images/a.png', $file->id);
++        self::assertEquals(123, $file->size);
++        self::assertEquals(new DateTime('@1307155200'), $file->mtime);
++    }
++
++    public function testAMissingFileDoesNotExist(): void
++    {
++        self::assertFalse($this->handler->exists('images/b.png'));
++    }
++
++    public function testLoadingAMissingFileFails(): void
++    {
++        $this->expectException(BinaryFileNotFoundException::class);
++        $this->handler->load('images/b.png');
++    }
++
++    public function testMimeTypeOfAMissingFileFails(): void
++    {
++        $this->expectException(BinaryFileNotFoundException::class);
++        $this->handler->getMimeType('images/b.png');
++    }
++
++    /**
++     * Exponential keeps the row of a file it deletes: expired is 1 and the time becomes negative.
++     */
++    public function testAFileExponentialDeletedIsFoundWhenItIsWrittenAgain(): void
++    {
++        $this->connection->executeStatement('UPDATE ezdfsfile SET mtime = -ABS(mtime), expired = 1');
++        self::assertFalse($this->handler->exists('images/a.png'));
++
++        $this->store(456, 1307155300);
++
++        self::assertTrue($this->handler->exists('images/a.png'));
++        self::assertSame('image/png', $this->handler->getMimeType('images/a.png'));
++        $file = $this->handler->load('images/a.png');
++        self::assertEquals(456, $file->size);
++        self::assertEquals(new DateTime('@1307155300'), $file->mtime);
++    }
++
++    private function store(
++        int $size,
++        int $time
++    ): void {
++        $file = new BinaryFileCreateStruct();
++        $file->id = 'images/a.png';
++        $file->mimeType = 'image/png';
++        $file->size = $size;
++        $file->mtime = new DateTime('@' . $time);
++        $this->handler->create($file);
++    }
++}
+diff --git a/eZ/Publish/Core/Persistence/Legacy/Tests/URL/Gateway/DoctrineDatabaseTest.php b/eZ/Publish/Core/Persistence/Legacy/Tests/URL/Gateway/DoctrineDatabaseTest.php
+index fa3b9c2..2f66502 100644
+--- a/eZ/Publish/Core/Persistence/Legacy/Tests/URL/Gateway/DoctrineDatabaseTest.php
++++ b/eZ/Publish/Core/Persistence/Legacy/Tests/URL/Gateway/DoctrineDatabaseTest.php
+@@ -8,9 +8,11 @@ declare(strict_types=1);
+ 
+ namespace eZ\Publish\Core\Persistence\Legacy\Tests\URL\Gateway;
+ 
++use eZ\Publish\API\Repository\Values\URL\Query\Criterion;
+ use eZ\Publish\Core\Persistence\Legacy\Tests\TestCase;
+ use eZ\Publish\Core\Persistence\Legacy\URL\Gateway\DoctrineDatabase;
+ use eZ\Publish\Core\Persistence\Legacy\URL\Query\CriteriaConverter;
++use eZ\Publish\Core\Persistence\Legacy\URL\Query\CriterionHandler;
+ use eZ\Publish\Core\Persistence\Legacy\URL\Query\CriterionHandler\MatchAll;
+ 
+ /**
+@@ -98,6 +100,97 @@ class DoctrineDatabaseTest extends TestCase
+         );
+     }
+ 
++    public function testFindWithSeveralConditionsOfOneKind(): void
++    {
++        $user = new Criterion\Pattern('USER');
++        $bicycle = new Criterion\Pattern('bicycle');
++        $valid = new Criterion\Validity(true);
++        $invalid = new Criterion\Validity(false);
++
++        self::assertSame([23, 25], $this->findIds(new Criterion\LogicalOr([$user, $bicycle])));
++        self::assertSame([], $this->findIds(new Criterion\LogicalAnd([$user, $bicycle])));
++        self::assertSame([23, 24, 25], $this->findIds(new Criterion\LogicalOr([$valid, $invalid])));
++        self::assertSame([], $this->findIds(new Criterion\LogicalAnd([$valid, $invalid])));
++    }
++
++    public function testFindWithSeveralSectionIds(): void
++    {
++        $this->linkUrlsToContent();
++
++        self::assertSame([23, 25], $this->findIds(new Criterion\LogicalOr([
++            new Criterion\SectionId([23]),
++            new Criterion\SectionId([25]),
++        ])));
++    }
++
++    public function testFindWithSeveralSectionIdentifiers(): void
++    {
++        $this->linkUrlsToContent();
++
++        self::assertSame([23, 25], $this->findIds(new Criterion\LogicalOr([
++            new Criterion\SectionIdentifier(['first']),
++            new Criterion\SectionIdentifier(['third']),
++        ])));
++    }
++
++    public function testFindWithSeveralConditionsOnVisibleContent(): void
++    {
++        $this->linkUrlsToContent();
++
++        self::assertSame([23, 25], $this->findIds(new Criterion\LogicalAnd([
++            new Criterion\VisibleOnly(),
++            new Criterion\VisibleOnly(),
++        ])));
++        self::assertSame([25], $this->findIds(new Criterion\LogicalAnd([
++            new Criterion\VisibleOnly(),
++            new Criterion\SectionIdentifier(['second', 'third']),
++        ])));
++    }
++
++    /**
++     * Links each of the three URLs to one content item in a section of its own. The second item is hidden.
++     */
++    private function linkUrlsToContent(): void
++    {
++        $connection = $this->getDatabaseConnection();
++        foreach ([23 => 'first', 24 => 'second', 25 => 'third'] as $id => $section) {
++            $connection->insert('ezsection', ['id' => $id, 'identifier' => $section]);
++            $connection->insert('ezcontentobject', ['id' => $id, 'section_id' => $id]);
++            $connection->insert('ezcontentobject_attribute', ['id' => $id, 'version' => 1, 'contentobject_id' => $id]);
++            $connection->insert('ezcontentobject_tree', [
++                'node_id' => $id,
++                'contentobject_id' => $id,
++                'contentobject_version' => 1,
++                'is_invisible' => $id === 24 ? 1 : 0,
++            ]);
++            $connection->insert('ezurl_object_link', [
++                'url_id' => $id,
++                'contentobject_attribute_id' => $id,
++                'contentobject_attribute_version' => 1,
++            ]);
++        }
++    }
++
++    /**
++     * @return int[]
++     */
++    private function findIds(Criterion $criterion): array
++    {
++        $gateway = new DoctrineDatabase($this->getDatabaseConnection(), new CriteriaConverter([
++            new CriterionHandler\LogicalAnd(),
++            new CriterionHandler\LogicalOr(),
++            new CriterionHandler\Pattern(),
++            new CriterionHandler\Validity(),
++            new CriterionHandler\SectionId(),
++            new CriterionHandler\SectionIdentifier(),
++            new CriterionHandler\VisibleOnly(),
++        ]));
++        $ids = array_map('intval', array_column($gateway->find($criterion, 0, 10)['rows'], 'id'));
++        sort($ids);
++
++        return $ids;
++    }
++
+     /**
+      * Return the DoctrineDatabase gateway to test.
+      */
+diff --git a/eZ/Publish/Core/Persistence/Legacy/Tests/URL/Query/CriterionHandler/PatternTest.php b/eZ/Publish/Core/Persistence/Legacy/Tests/URL/Query/CriterionHandler/PatternTest.php
+index 0aa5e64..3c61e68 100644
+--- a/eZ/Publish/Core/Persistence/Legacy/Tests/URL/Query/CriterionHandler/PatternTest.php
++++ b/eZ/Publish/Core/Persistence/Legacy/Tests/URL/Query/CriterionHandler/PatternTest.php
+@@ -48,7 +48,7 @@ class PatternTest extends CriterionHandlerTest
+         $queryBuilder
+             ->expects($this->once())
+             ->method('createNamedParameter')
+-            ->with('%' . $criterion->pattern . '%', ParameterType::STRING, ':pattern')
++            ->with('%' . $criterion->pattern . '%', ParameterType::STRING)
+             ->willReturn(':pattern');
+ 
+         $converter = $this->createMock(CriteriaConverter::class);
+diff --git a/eZ/Publish/Core/Persistence/Legacy/Tests/URL/Query/CriterionHandler/ValidityTest.php b/eZ/Publish/Core/Persistence/Legacy/Tests/URL/Query/CriterionHandler/ValidityTest.php
+index c111f06..57b9155 100644
+--- a/eZ/Publish/Core/Persistence/Legacy/Tests/URL/Query/CriterionHandler/ValidityTest.php
++++ b/eZ/Publish/Core/Persistence/Legacy/Tests/URL/Query/CriterionHandler/ValidityTest.php
+@@ -50,7 +50,7 @@ class ValidityTest extends CriterionHandlerTest
+         $queryBuilder
+             ->expects($this->any())
+             ->method('createNamedParameter')
+-            ->with((int)$criterion->isValid, ParameterType::INTEGER, ':is_valid')
++            ->with((int)$criterion->isValid, ParameterType::INTEGER)
+             ->willReturn(':is_valid');
+ 
+         $converter = $this->createMock(CriteriaConverter::class);
+diff --git a/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/Pattern.php b/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/Pattern.php
+index 0437d98..45170bd 100644
+--- a/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/Pattern.php
++++ b/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/Pattern.php
+@@ -35,8 +35,7 @@ class Pattern implements CriterionHandler
+             'url',
+             $queryBuilder->createNamedParameter(
+                 '%' . $criterion->pattern . '%',
+-                ParameterType::STRING,
+-                ':pattern'
++                ParameterType::STRING
+             )
+         );
+     }
+diff --git a/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/SectionId.php b/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/SectionId.php
+index 2945826..88388a8 100644
+--- a/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/SectionId.php
++++ b/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/SectionId.php
+@@ -39,8 +39,7 @@ class SectionId extends Base
+             'c.section_id',
+             $queryBuilder->createNamedParameter(
+                 $criterion->sectionIds,
+-                Connection::PARAM_INT_ARRAY,
+-                ':section_ids'
++                Connection::PARAM_INT_ARRAY
+             )
+         );
+     }
+diff --git a/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/SectionIdentifier.php b/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/SectionIdentifier.php
+index b19f50e..3ae8967 100644
+--- a/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/SectionIdentifier.php
++++ b/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/SectionIdentifier.php
+@@ -36,19 +36,20 @@ class SectionIdentifier extends Base
+         $this->joinContentObjectAttribute($queryBuilder);
+         $this->joinContentObject($queryBuilder);
+ 
+-        $queryBuilder->innerJoin(
+-            'c',
+-            SectionGateway::CONTENT_SECTION_TABLE,
+-            's',
+-            'c.section_id = s.id'
+-        );
++        if (!$this->hasJoinedTable($queryBuilder, SectionGateway::CONTENT_SECTION_TABLE)) {
++            $queryBuilder->innerJoin(
++                'c',
++                SectionGateway::CONTENT_SECTION_TABLE,
++                's',
++                'c.section_id = s.id'
++            );
++        }
+ 
+         return $queryBuilder->expr()->in(
+             's.identifier',
+             $queryBuilder->createNamedParameter(
+                 $criterion->sectionIdentifiers,
+-                Connection::PARAM_STR_ARRAY,
+-                ':section_identifiers'
++                Connection::PARAM_STR_ARRAY
+             )
+         );
+     }
+diff --git a/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/Validity.php b/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/Validity.php
+index c9d3b1a..a5f48ec 100644
+--- a/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/Validity.php
++++ b/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/Validity.php
+@@ -35,8 +35,7 @@ class Validity implements CriterionHandler
+             'is_valid',
+             $queryBuilder->createNamedParameter(
+                 (int)$criterion->isValid,
+-                ParameterType::INTEGER,
+-                ':is_valid'
++                ParameterType::INTEGER
+             )
+         );
+     }
+diff --git a/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/VisibleOnly.php b/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/VisibleOnly.php
+index 3491042..e0a8948 100644
+--- a/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/VisibleOnly.php
++++ b/eZ/Publish/Core/Persistence/Legacy/URL/Query/CriterionHandler/VisibleOnly.php
+@@ -33,15 +33,17 @@ class VisibleOnly extends Base
+         $this->joinContentObjectLink($queryBuilder);
+         $this->joinContentObjectAttribute($queryBuilder);
+ 
+-        $queryBuilder->innerJoin(
+-            'f_def',
+-            Gateway::CONTENT_TREE_TABLE,
+-            't',
+-            $queryBuilder->expr()->andX(
+-                't.contentobject_id = f_def.contentobject_id',
+-                't.contentobject_version = f_def.version'
+-            )
+-        );
++        if (!$this->hasJoinedTable($queryBuilder, Gateway::CONTENT_TREE_TABLE)) {
++            $queryBuilder->innerJoin(
++                'f_def',
++                Gateway::CONTENT_TREE_TABLE,
++                't',
++                $queryBuilder->expr()->andX(
++                    't.contentobject_id = f_def.contentobject_id',
++                    't.contentobject_version = f_def.version'
++                )
++            );
++        }
+ 
+         return $queryBuilder->expr()->eq(
+             't.is_invisible',

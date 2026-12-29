@@ -1,0 +1,13 @@
+diff --git a/eZ/Publish/Core/IO/IOMetadataHandler/LegacyDFSCluster.php b/eZ/Publish/Core/IO/IOMetadataHandler/LegacyDFSCluster.php
+index b0b81d2..7a6514e 100644
+--- a/eZ/Publish/Core/IO/IOMetadataHandler/LegacyDFSCluster.php
++++ b/eZ/Publish/Core/IO/IOMetadataHandler/LegacyDFSCluster.php
+@@ -76,6 +76,8 @@ class LegacyDFSCluster implements IOMetadataHandler
+                 'size' => $params['size'],
+                 'scope' => $params['scope'],
+                 'datatype' => $params['datatype'],
++                // Exponential keeps the row of a file it deletes, with expired = 1
++                'expired' => 0,
+             ], [
+                 'name_hash' => $params['name_hash'],
+             ]);

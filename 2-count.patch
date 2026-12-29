@@ -1,0 +1,149 @@
+diff --git a/eZ/Bundle/EzPublishCoreBundle/Imagine/VariationPurger/LegacyStorageImageFileRowReader.php b/eZ/Bundle/EzPublishCoreBundle/Imagine/VariationPurger/LegacyStorageImageFileRowReader.php
+index 0368a2c..b538469 100644
+--- a/eZ/Bundle/EzPublishCoreBundle/Imagine/VariationPurger/LegacyStorageImageFileRowReader.php
++++ b/eZ/Bundle/EzPublishCoreBundle/Imagine/VariationPurger/LegacyStorageImageFileRowReader.php
+@@ -35,6 +35,10 @@ class LegacyStorageImageFileRowReader implements ImageFileRowReader
+ 
+     public function getCount()
+     {
+-        return $this->statement->rowCount();
++        // Not rowCount(): for a SELECT it is only defined on some databases, on SQLite it is always 0
++        $countQuery = $this->connection->createQueryBuilder();
++        $countQuery->select('COUNT(*)')->from('ezimagefile');
++
++        return (int)$this->connection->fetchOne($countQuery->getSQL());
+     }
+ }
+diff --git a/eZ/Bundle/EzPublishIOBundle/Migration/FileLister/FileRowReader/LegacyStorageFileRowReader.php b/eZ/Bundle/EzPublishIOBundle/Migration/FileLister/FileRowReader/LegacyStorageFileRowReader.php
+index 137bae9..9799491 100644
+--- a/eZ/Bundle/EzPublishIOBundle/Migration/FileLister/FileRowReader/LegacyStorageFileRowReader.php
++++ b/eZ/Bundle/EzPublishIOBundle/Migration/FileLister/FileRowReader/LegacyStorageFileRowReader.php
+@@ -47,7 +47,11 @@ abstract class LegacyStorageFileRowReader implements FileRowReaderInterface
+ 
+     final public function getCount()
+     {
+-        return $this->statement->rowCount();
++        // Not rowCount(): for a SELECT it is only defined on some databases, on SQLite it is always 0
++        $countQuery = $this->connection->createQueryBuilder();
++        $countQuery->select('COUNT(*)')->from($this->getStorageTable());
++
++        return (int)$this->connection->fetchOne($countQuery->getSQL());
+     }
+ 
+     /**
+diff --git a/eZ/Publish/Core/IO/IOMetadataHandler/LegacyDFSCluster.php b/eZ/Publish/Core/IO/IOMetadataHandler/LegacyDFSCluster.php
+index 36d3614..b0b81d2 100644
+--- a/eZ/Publish/Core/IO/IOMetadataHandler/LegacyDFSCluster.php
++++ b/eZ/Publish/Core/IO/IOMetadataHandler/LegacyDFSCluster.php
+@@ -141,13 +141,13 @@ class LegacyDFSCluster implements IOMetadataHandler
+             ->execute()
+         ;
+ 
+-        if ($result->rowCount() === 0) {
++        // Not rowCount(): for a SELECT it is only defined on some databases, on SQLite it is always 0
++        $row = $result->fetchAssociative();
++        if ($row === false) {
+             throw new BinaryFileNotFoundException($path);
+         }
+ 
+-        $row = $result->fetchAssociative() + ['id' => $spiBinaryFileId];
+-
+-        return $this->mapArrayToSPIBinaryFile($row);
++        return $this->mapArrayToSPIBinaryFile($row + ['id' => $spiBinaryFileId]);
+     }
+ 
+     /**
+@@ -185,7 +185,7 @@ class LegacyDFSCluster implements IOMetadataHandler
+             ->execute()
+         ;
+ 
+-        return $result->rowCount() === 1;
++        return $result->fetchAssociative() !== false;
+     }
+ 
+     /**
+@@ -262,12 +262,11 @@ class LegacyDFSCluster implements IOMetadataHandler
+             ->execute()
+         ;
+ 
+-        if ($result->rowCount() == 0) {
++        $row = $result->fetchAssociative();
++        if ($row === false) {
+             throw new BinaryFileNotFoundException($spiBinaryFileId);
+         }
+ 
+-        $row = $result->fetchAssociative();
+-
+         return $row['datatype'];
+     }
+ 
+diff --git a/eZ/Publish/Core/IO/Tests/IOMetadataHandler/LegacyDFSClusterTest.php b/eZ/Publish/Core/IO/Tests/IOMetadataHandler/LegacyDFSClusterTest.php
+index 856ee5f..ff6f8c9 100644
+--- a/eZ/Publish/Core/IO/Tests/IOMetadataHandler/LegacyDFSClusterTest.php
++++ b/eZ/Publish/Core/IO/Tests/IOMetadataHandler/LegacyDFSClusterTest.php
+@@ -125,7 +125,7 @@ class LegacyDFSClusterTest extends TestCase
+ 
+     public function testLoad(): void
+     {
+-        $this->setupQueryBuilderLoad(1, ['size' => 123, 'datatype' => 'image/png', 'mtime' => 1307155200]);
++        $this->setupQueryBuilderLoad(['size' => 123, 'datatype' => 'image/png', 'mtime' => 1307155200]);
+ 
+         $expectedSpiBinaryFile = new SPIBinaryFile();
+         $expectedSpiBinaryFile->id = 'prefix/my/file.png';
+@@ -141,7 +141,7 @@ class LegacyDFSClusterTest extends TestCase
+ 
+     public function testLoadNotFound(): void
+     {
+-        $this->setupQueryBuilderLoad(0, null);
++        $this->setupQueryBuilderLoad(false);
+ 
+         $this->expectException(BinaryFileNotFoundException::class);
+         $this->handler->load('prefix/my/file.png');
+@@ -149,14 +149,14 @@ class LegacyDFSClusterTest extends TestCase
+ 
+     public function testExists(): void
+     {
+-        $this->setupQueryBuilderLoad(1, null);
++        $this->setupQueryBuilderLoad(['name_hash' => md5('prefix/my/file.png')]);
+ 
+         self::assertTrue($this->handler->exists('prefix/my/file.png'));
+     }
+ 
+     public function testExistsNot(): void
+     {
+-        $this->setupQueryBuilderLoad(0, null);
++        $this->setupQueryBuilderLoad(false);
+ 
+         self::assertFalse($this->handler->exists('prefix/my/file.png'));
+     }
+@@ -206,26 +206,15 @@ class LegacyDFSClusterTest extends TestCase
+     }
+ 
+     /**
+-     * @param array<mixed>|null $result
++     * @param array<mixed>|false $result
+      */
+-    private function setupQueryBuilderLoad(int $rowCount, ?array $result): void
++    private function setupQueryBuilderLoad($result): void
+     {
+         $resultMock = $this->createMock(Result::class);
+         $resultMock
+             ->expects(self::once())
+-            ->method('rowCount')
+-            ->willReturn($rowCount);
+-
+-        if ($result === null) {
+-            $resultMock
+-                ->expects(self::never())
+-                ->method('fetchAssociative');
+-        } else {
+-            $resultMock
+-                ->expects(self::once())
+-                ->method('fetchAssociative')
+-                ->willReturn($result);
+-        }
++            ->method('fetchAssociative')
++            ->willReturn($result);
+ 
+         $this->qbMock
+             ->expects(self::once())
