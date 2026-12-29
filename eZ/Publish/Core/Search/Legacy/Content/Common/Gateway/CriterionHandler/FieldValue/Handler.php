@@ -12,6 +12,7 @@ use Doctrine\DBAL\Query\QueryBuilder;
 use eZ\Publish\API\Repository\Values\Content\Query\Criterion;
 use eZ\Publish\API\Repository\Values\Content\Query\Criterion\Operator as CriterionOperator;
 use eZ\Publish\Core\Base\Exceptions\InvalidArgumentException;
+use eZ\Publish\Core\Persistence\Doctrine\LikePattern;
 use eZ\Publish\Core\Persistence\TransformationProcessor;
 use RuntimeException;
 
@@ -116,11 +117,12 @@ abstract class Handler
                 break;
 
             case Criterion\Operator::LIKE:
-                $value = str_replace('*', '%', $this->prepareLikeString($criterion->value));
+                $value = LikePattern::fromWildcards($this->lowerCase($criterion->value));
 
                 $filter = $subQuery->expr()->like(
                     $column,
-                    $outerQuery->createNamedParameter($value)
+                    $outerQuery->createNamedParameter($value),
+                    LikePattern::ESCAPE
                 );
                 break;
 
@@ -128,8 +130,9 @@ abstract class Handler
                 $filter = $subQuery->expr()->like(
                     $column,
                     $outerQuery->createNamedParameter(
-                        '%' . $this->prepareLikeString($criterion->value) . '%'
-                    )
+                        '%' . LikePattern::escape($this->lowerCase($criterion->value)) . '%'
+                    ),
+                    LikePattern::ESCAPE
                 );
                 break;
 
@@ -146,6 +149,8 @@ abstract class Handler
      * Returns the given $string prepared for use in SQL LIKE clause.
      *
      * LIKE clause wildcards '%' and '_' contained in the given $string will be escaped.
+     *
+     * @deprecated escapes with a backslash, which only MySQL and PostgreSQL understand. Use {@see LikePattern} instead.
      */
     protected function prepareLikeString(string $string): string
     {
