@@ -11,6 +11,8 @@ namespace eZ\Bundle\EzPublishCoreBundle\Tests\EventListener;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Mapping\ClassMetadata;
+use Doctrine\ORM\Mapping\ClassMetadataFactory;
 use Doctrine\Persistence\ManagerRegistry;
 use eZ\Bundle\EzPublishCoreBundle\EventListener\SharedDatabaseCommandListener;
 use InvalidArgumentException;
@@ -42,6 +44,9 @@ final class SharedDatabaseCommandListenerTest extends TestCase
 
     /** @var \Doctrine\DBAL\Connection */
     private $default;
+
+    /** @var string[] what the entities of the project describe */
+    private $entityTables = [];
 
     protected function setUp(): void
     {
@@ -88,7 +93,8 @@ final class SharedDatabaseCommandListenerTest extends TestCase
         yield 'complete update' => [$update, ['--force' => true, '--complete' => true], [], false];
         yield 'complete update, own' => [$update, ['--complete' => true, '--em' => 'own'], [], true];
         yield 'full drop' => ['doctrine:schema:drop', ['--full-database' => true], [], false];
-        yield 'drop' => ['doctrine:schema:drop', ['--force' => true], [], true];
+        yield 'drop' => ['doctrine:schema:drop', ['--force' => true], [], false];
+        yield 'drop, own' => ['doctrine:schema:drop', ['--force' => true, '--em' => 'own'], [], true];
         yield 'generate' => ['doctrine:migrations:generate', [], [], true];
         yield 'migrate' => ['doctrine:migrations:migrate', [], [], true];
     }
@@ -116,6 +122,23 @@ final class SharedDatabaseCommandListenerTest extends TestCase
         yield 'platform that was Exponential before' => [
             array_merge(self::EXPONENTIAL, ["INSERT INTO ezsite_data VALUES ('ibexa-release', '4.6')"]),
         ];
+    }
+
+    public function testUpdateStopsWhenAnEntityDescribesATableOfExponential(): void
+    {
+        $command = 'doctrine:schema:update';
+
+        $this->entityTables = ['app_order'];
+        self::assertTrue($this->runs($command, ['--force' => true], self::EXPONENTIAL));
+
+        $this->entityTables = ['app_order', 'ezinfocollection'];
+        self::assertTrue($this->runs($command, ['--force' => true], self::PLATFORM));
+        self::assertTrue($this->runs($command, ['--force' => true, '--em' => 'own'], self::EXPONENTIAL));
+        self::assertFalse($this->runs($command, ['--force' => true], self::EXPONENTIAL));
+        self::assertStringContainsString('"ezinfocollection"', $this->output->fetch());
+
+        $this->entityTables = ['expapikey'];
+        self::assertFalse($this->runs($command, ['--force' => true], self::EXPONENTIAL));
     }
 
     public function testFilterOfTheProjectDoesNotHideExponential(): void
@@ -166,7 +189,7 @@ final class SharedDatabaseCommandListenerTest extends TestCase
         $this->runs('doctrine:schema:update', ['--complete' => true], self::EXPONENTIAL);
 
         $output = (string)preg_replace('/\s+/', ' ', $this->output->fetch());
-        self::assertStringContainsString('"doctrine:schema:update --complete" was not run', $output);
+        self::assertStringContainsString('"doctrine:schema:update" was not run', $output);
         self::assertStringContainsString('Exponential uses this database too', $output);
         self::assertStringContainsString('doctrine:migrations:generate', $output);
     }
@@ -273,6 +296,17 @@ final class SharedDatabaseCommandListenerTest extends TestCase
                 }
                 $entityManager = $this->createMock(EntityManagerInterface::class);
                 $entityManager->method('getConnection')->willReturn($connections[$name]);
+                $metadataFactory = $this->createMock(ClassMetadataFactory::class);
+                $metadataFactory->method('getAllMetadata')->willReturn(array_map(
+                    static function (string $table): ClassMetadata {
+                        $metadata = new ClassMetadata('App\\Entity');
+                        $metadata->setPrimaryTable(['name' => $table]);
+
+                        return $metadata;
+                    },
+                    $this->entityTables
+                ));
+                $entityManager->method('getMetadataFactory')->willReturn($metadataFactory);
 
                 return $entityManager;
             }
