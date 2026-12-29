@@ -179,3 +179,11 @@ jobs:
                   vendor/bin/phpunit -c $package/phpunit-integration-legacy.xml --testsuite "kernel integration tests" --bootstrap $package/tests/project-bootstrap.php --colors=never --verbose --log-junit kernel.xml | tee kernel.log || true
                   php ../package/.github/scripts/phpunit-skipped.php kernel.log || true
                   php ../package/.github/scripts/phpunit-result.php kernel.xml
+
+            # The unit tests run on SQLite, but only PostgreSQL sorts content filtering in the outer query.
+            - name: Run the tests of the sorted content filter
+              if: ${{ !cancelled() && matrix.database.product == 'postgresql' }}
+              working-directory: project
+              run: |
+                  package=vendor/se7enxweb/ezplatform-kernel
+                  vendor/bin/phpunit -c $package/phpunit.xml --bootstrap $package/tests/project-bootstrap.php --colors=never $package/eZ/Publish/Core/Persistence/Legacy/Tests/Filter/Gateway/Content/Doctrine/DoctrineGatewayTest.php
