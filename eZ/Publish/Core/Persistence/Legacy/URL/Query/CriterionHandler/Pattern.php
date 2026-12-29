@@ -35,8 +35,7 @@ class Pattern implements CriterionHandler
             'url',
             $queryBuilder->createNamedParameter(
                 '%' . $criterion->pattern . '%',
-                ParameterType::STRING,
-                ':pattern'
+                ParameterType::STRING
             )
         );
     }

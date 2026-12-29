@@ -7,6 +7,7 @@ on:
 
 jobs:
   call:
+    if: github.repository_owner == 'ibexa'
     uses: ibexa/gh-workflows/.github/workflows/cross-merge.yml@main
     secrets:
       robot-token: ${{ secrets.EZROBOT_PAT }}
