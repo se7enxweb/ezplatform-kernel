@@ -47,7 +47,7 @@ final class UpdateTimestampsToUTCCommandTest extends RepositoryTestCase
             self::assertIsString($file);
             $this->databaseUrl = $url;
             $this->databaseFile = $file;
-            $this->setDatabaseUrl('sqlite:///' . $file);
+            $this->setDatabaseUrl('sqlite://localhost/' . $file);
         }
 
         parent::setUp();
