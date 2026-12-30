@@ -189,7 +189,7 @@ final class DoctrineGatewayTest extends TestCase
                 . ' LEFT JOIN ezcontentobject_tree main_location ON (content.id = main_location.contentobject_id) AND (main_location.main_node_id = main_location.node_id)'
                 . ' INNER JOIN ezcontentclass content_type ON content.contentclass_id = content_type.id AND content_type.version = 0'
                 . ' INNER JOIN ezcontentobject_tree location ON content.id = location.contentobject_id'
-                . ' WHERE content_type.id IN (:dcValue2)'
+                . ' WHERE (content_type.id IN (:dcValue2)) AND (content.status = :dcValue3)'
                 . ' ORDER BY location.priority DESC) wrapped',
             end($logger->queries)['sql']
         );
