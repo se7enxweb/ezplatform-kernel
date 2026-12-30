@@ -12,12 +12,14 @@ use function array_filter;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DBALException;
 use Doctrine\DBAL\FetchMode;
+use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Query\QueryBuilder;
 use eZ\Publish\Core\Base\Exceptions\DatabaseException;
 use eZ\Publish\Core\Persistence\Legacy\Content\Gateway as ContentGateway;
 use eZ\Publish\Core\Persistence\Legacy\Content\Location\Gateway as LocationGateway;
 use eZ\Publish\Core\Persistence\Legacy\Filter\Gateway\Gateway;
+use eZ\Publish\SPI\Persistence\Content\ContentInfo;
 use eZ\Publish\SPI\Persistence\Filter\CriterionVisitor;
 use eZ\Publish\SPI\Persistence\Filter\Doctrine\FilteringQueryBuilder;
 use eZ\Publish\SPI\Persistence\Filter\SortClauseVisitor;
@@ -162,6 +164,14 @@ final class DoctrineGateway implements Gateway
         if (null !== $constraint) {
             $queryBuilder->where($constraint);
         }
+
+        // The version alone does not tell, the Content item itself has to be published as well
+        $queryBuilder->andWhere(
+            $expressionBuilder->eq(
+                'content.status',
+                $queryBuilder->createNamedParameter(ContentInfo::STATUS_PUBLISHED, ParameterType::INTEGER)
+            )
+        );
 
         return $queryBuilder;
     }
