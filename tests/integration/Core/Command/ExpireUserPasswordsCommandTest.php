@@ -8,8 +8,13 @@ declare(strict_types=1);
 
 namespace Ibexa\Tests\Integration\Core\Command;
 
+use eZ\Publish\API\Repository\ContentService;
 use eZ\Publish\API\Repository\Repository;
+use eZ\Publish\API\Repository\Values\Content\ContentList;
+use eZ\Publish\API\Repository\Values\Content\Query\SortClause;
+use eZ\Publish\API\Repository\Values\Filter\Filter;
 use eZ\Publish\SPI\Persistence\User\Handler;
+use eZ\Publish\SPI\Repository\Decorator\ContentServiceDecorator;
 use Ibexa\Bundle\Core\Command\ExpireUserPasswordsCommand;
 use Ibexa\Tests\Integration\Core\RepositoryTestCase;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -20,6 +25,28 @@ use Symfony\Component\Console\Output\BufferedOutput;
  */
 final class ExpireUserPasswordsCommandTest extends RepositoryTestCase
 {
+    public function testEveryPageOfUsersIsSorted(): void
+    {
+        $contentService = new class(self::getContentService()) extends ContentServiceDecorator {
+            /** @var list<\eZ\Publish\SPI\Repository\Values\Filter\FilteringSortClause[]> */
+            public $sortClauses = [];
+
+            public function find(Filter $filter, ?array $languages = null): ContentList
+            {
+                $this->sortClauses[] = $filter->getSortClauses();
+
+                return parent::find($filter, $languages);
+            }
+        };
+
+        $this->executeCommand([], $contentService);
+
+        self::assertGreaterThan(2, count($contentService->sortClauses));
+        foreach ($contentService->sortClauses as $sortClauses) {
+            self::assertEquals([new SortClause\ContentId()], $sortClauses);
+        }
+    }
+
     /**
      * @dataProvider getOptionsForRestorableUsers
      *
@@ -66,13 +93,13 @@ final class ExpireUserPasswordsCommandTest extends RepositoryTestCase
     /**
      * @param array<string, bool|string[]> $options
      */
-    private function executeCommand(array $options): string
+    private function executeCommand(array $options, ?ContentService $contentService = null): string
     {
         $userHandler = self::getContainer()->get('ezpublish.spi.persistence.user_handler');
         self::assertInstanceOf(Handler::class, $userHandler);
         $command = new ExpireUserPasswordsCommand(
             self::getServiceByClassName(Repository::class),
-            self::getContentService(),
+            $contentService ?? self::getContentService(),
             self::getContentTypeService(),
             $userHandler
         );
