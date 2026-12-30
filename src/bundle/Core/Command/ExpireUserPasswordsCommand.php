@@ -11,9 +11,11 @@ namespace Ibexa\Bundle\Core\Command;
 use Exception;
 use eZ\Publish\API\Repository\ContentService;
 use eZ\Publish\API\Repository\ContentTypeService;
+use eZ\Publish\API\Repository\Exceptions\NotFoundException;
 use eZ\Publish\API\Repository\Repository;
 use eZ\Publish\API\Repository\Values\Content\ContentList;
 use eZ\Publish\API\Repository\Values\Content\Query;
+use eZ\Publish\API\Repository\Values\Content\Trash\SearchResult;
 use eZ\Publish\API\Repository\Values\ContentType\ContentType;
 use eZ\Publish\API\Repository\Values\ContentType\FieldDefinition;
 use eZ\Publish\API\Repository\Values\Filter\Filter;
@@ -151,7 +153,9 @@ EOT
         $contentList = $this->repository->sudo(function () use ($filter): ContentList {
             return $this->contentService->find($filter);
         });
-        $totalCount = $contentList->getTotalCount();
+        $listedCount = $contentList->getTotalCount();
+        $restorableUsers = $this->findRestorableUsers($userIds, $userGroupIds, $userContentTypeIdentifiers);
+        $totalCount = $listedCount + count($restorableUsers);
 
         if ($totalCount === 0) {
             $output->writeln('<info>There are no users matching given criteria</info>');
@@ -184,6 +188,7 @@ EOT
 
                 $this->processContentList(
                     $contentList,
+                    $totalCount,
                     $processedContentTypes,
                     $processedUsersCount,
                     $input,
@@ -192,7 +197,18 @@ EOT
                 );
 
                 $processedUsersCount += count($contentList->getIterator());
-            } while ($processedUsersCount < $totalCount);
+            } while ($processedUsersCount < $listedCount);
+
+            $this->processContentList(
+                $restorableUsers,
+                $totalCount,
+                $processedContentTypes,
+                $processedUsersCount,
+                $input,
+                $output,
+                $progressBar
+            );
+            $processedUsersCount += count($restorableUsers);
         } catch (Exception $e) {
             $this->repository->rollback();
             $output->writeln(
@@ -288,10 +304,67 @@ EOT
     }
 
     /**
+     * Finds users whose content is not published, but can be restored: they have to set a new password as well.
+     * They have no Location, so they do not belong to a User Group.
+     *
+     * @param array<int> $userIds
+     * @param array<int> $userGroupIds
+     * @param array<string> $userContentTypeIdentifiers
+     *
+     * @return array<int, \eZ\Publish\API\Repository\Values\Content\ContentInfo>
+     */
+    private function findRestorableUsers(
+        array $userIds,
+        array $userGroupIds,
+        array $userContentTypeIdentifiers
+    ): array {
+        if (!empty($userGroupIds)) {
+            return [];
+        }
+
+        $users = [];
+        $query = new Query();
+        $query->sortClauses = [new Query\SortClause\Location\Path()];
+        $query->limit = self::DEFAULT_BATCH_SIZE;
+        do {
+            $trash = $this->repository->sudo(function () use ($query): SearchResult {
+                return $this->repository->getTrashService()->findTrashItems($query);
+            });
+            foreach ($trash->items as $trashItem) {
+                $contentInfo = $trashItem->getContentInfo();
+                $contentType = $contentInfo->getContentType();
+                if (
+                    !$contentInfo->isTrashed()
+                    || $contentType->getFieldDefinitionsOfType(self::USER_FIELDTYPE_IDENTIFIER)->isEmpty()
+                    || (!empty($userIds) && !in_array($contentInfo->id, array_map('intval', $userIds), true))
+                    || (
+                        !empty($userContentTypeIdentifiers)
+                        && !in_array($contentType->identifier, $userContentTypeIdentifiers, true)
+                    )
+                ) {
+                    continue;
+                }
+
+                try {
+                    $this->userHandler->load($contentInfo->id);
+                } catch (NotFoundException $e) {
+                    continue;
+                }
+                $users[$contentInfo->id] = $contentInfo;
+            }
+            $query->offset += self::DEFAULT_BATCH_SIZE;
+        } while ($query->offset < $trash->totalCount);
+
+        return $users;
+    }
+
+    /**
+     * @param iterable<\eZ\Publish\API\Repository\Values\Content\Content|\eZ\Publish\API\Repository\Values\Content\ContentInfo> $contentList
      * @param array<string> $processedContentTypes
      */
     private function processContentList(
-        ContentList $contentList,
+        iterable $contentList,
+        int $totalCount,
         array $processedContentTypes,
         int $processedUsersCount,
         InputInterface $input,
@@ -322,7 +395,7 @@ EOT
             $output->writeln(sprintf(
                 '<info>Processed user %d/%d: %s</info>',
                 $processedUsersCount + $processedUsersFromBatch,
-                $contentList->getTotalCount(),
+                $totalCount,
                 $spiUser->login
             ));
 
