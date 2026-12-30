@@ -9,6 +9,7 @@ declare(strict_types=1);
 namespace Ibexa\Bundle\Core\Command;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
@@ -122,7 +123,7 @@ final class VirtualFieldDuplicateFixCommand extends Command
                 $attributeIds = $this->getDuplicatedAttributeIds($attribute);
 
                 if (!empty($attributeIds)) {
-                    $iterationDeleted = $this->deleteAttributes($attributeIds);
+                    $iterationDeleted = $this->deleteAttributes($attributeIds, (int)$attribute['version']);
 
                     $deleted += $iterationDeleted;
                     $totalDeleted += $iterationDeleted;
@@ -163,13 +164,17 @@ final class VirtualFieldDuplicateFixCommand extends Command
         Stopwatch $stopwatch
     ): int {
         $stopwatch->start('total_count', 'sql');
-        $query = $this->connection->createQueryBuilder()
+        $duplicates = $this->connection->createQueryBuilder()
             ->select('COUNT(a.id) as instances')
-            ->groupBy('version', 'contentclassattribute_id', 'contentobject_id', 'language_id')
+            // Languages beyond the 62 with a bit all have 0 as language_id, only the code tells them apart
+            ->groupBy('version', 'contentclassattribute_id', 'contentobject_id', 'language_id', 'language_code')
             ->from('ezcontentobject_attribute', 'a')
-            ->having('instances > 1');
+            ->having('COUNT(a.id) > 1');
 
-        $count = $query->execute()->rowCount();
+        // Not rowCount(): for a SELECT it is only defined on some databases, on SQLite it is always 0
+        $count = (int)$this->connection->fetchOne(
+            sprintf('SELECT COUNT(*) FROM (%s) duplicates', $duplicates->getSQL())
+        );
 
         if ($count > 0) {
             $style->warning(
@@ -190,6 +195,7 @@ final class VirtualFieldDuplicateFixCommand extends Command
      *     contentclassattribute_id: int,
      *     contentobject_id: int,
      *     language_id: int,
+     *     language_code: string,
      * }>
      */
     private function getDuplicatedAttributesBatch(int $batchSize): array
@@ -197,8 +203,9 @@ final class VirtualFieldDuplicateFixCommand extends Command
         $query = $this->connection->createQueryBuilder();
 
         $query
-            ->select('version', 'contentclassattribute_id', 'contentobject_id', 'language_id')
-            ->groupBy('version', 'contentclassattribute_id', 'contentobject_id', 'language_id')
+            ->select('version', 'contentclassattribute_id', 'contentobject_id', 'language_id', 'language_code')
+            // Languages beyond the 62 with a bit all have 0 as language_id, only the code tells them apart
+            ->groupBy('version', 'contentclassattribute_id', 'contentobject_id', 'language_id', 'language_code')
             ->from('ezcontentobject_attribute')
             ->having('COUNT(id) > 1')
             ->setFirstResult(0)
@@ -212,7 +219,8 @@ final class VirtualFieldDuplicateFixCommand extends Command
      *     version: int,
      *     contentclassattribute_id: int,
      *     contentobject_id: int,
-     *     language_id: int
+     *     language_id: int,
+     *     language_code: string
      * } $attribute
      *
      * @return int[]
@@ -228,6 +236,7 @@ final class VirtualFieldDuplicateFixCommand extends Command
             ->andWhere('contentclassattribute_id = :contentclassattribute_id')
             ->andWhere('contentobject_id = :contentobject_id')
             ->andWhere('language_id = :language_id')
+            ->andWhere('language_code = :language_code')
             ->orderBy('id', 'ASC')
             // Keep the original attribute row, the very first one
             ->setFirstResult(1);
@@ -250,13 +259,20 @@ final class VirtualFieldDuplicateFixCommand extends Command
         );
     }
 
-    private function deleteAttributes($ids): int
+    /**
+     * In this version only: in another one, the same id can be the only row of its field.
+     *
+     * @param int[] $ids
+     */
+    private function deleteAttributes(array $ids, int $versionNo): int
     {
         $query = $this->connection->createQueryBuilder();
 
         $query
             ->delete('ezcontentobject_attribute')
-            ->andWhere($query->expr()->in('id', $ids));
+            ->andWhere($query->expr()->in('id', $ids))
+            ->andWhere('version = :version')
+            ->setParameter('version', $versionNo, ParameterType::INTEGER);
 
         return (int)$query->execute();
     }
