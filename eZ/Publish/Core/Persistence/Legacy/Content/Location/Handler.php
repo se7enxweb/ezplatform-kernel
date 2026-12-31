@@ -7,6 +7,7 @@
 namespace eZ\Publish\Core\Persistence\Legacy\Content\Location;
 
 use eZ\Publish\API\Repository\Exceptions\NotFoundException;
+use eZ\Publish\Core\Persistence\ExponentialDraftDetection;
 use eZ\Publish\Core\Persistence\Legacy\Content\Handler as ContentHandler;
 use eZ\Publish\Core\Persistence\Legacy\Content\Location\Gateway as LocationGateway;
 use eZ\Publish\Core\Persistence\Legacy\Content\Location\Mapper as LocationMapper;
@@ -23,7 +24,7 @@ use eZ\Publish\SPI\Persistence\Content\MetadataUpdateStruct;
 /**
  * The Location Handler interface defines operations on Location elements in the storage engine.
  */
-class Handler implements BaseLocationHandler
+class Handler implements BaseLocationHandler, ExponentialDraftDetection
 {
     /**
      * Gateway for handling location data.
@@ -344,6 +345,11 @@ class Handler implements BaseLocationHandler
         }
 
         return $copiedSubtreeRootLocation;
+    }
+
+    public function isDraftMadeInExponential(int $contentId, int $versionNo): bool
+    {
+        return $this->locationGateway->isDraftMadeInExponential($contentId, $versionNo);
     }
 
     public function getSubtreeSize(string $path): int

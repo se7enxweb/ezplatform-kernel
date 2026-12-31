@@ -845,6 +845,37 @@ final class DoctrineDatabase extends Gateway
         $query->execute();
     }
 
+    public function isDraftMadeInExponential(int $contentId, int $versionNo): bool
+    {
+        $query = $this->connection->createQueryBuilder();
+        $query
+            ->select('COUNT(*)')
+            ->from('eznode_assignment')
+            ->where(
+                $query->expr()->eq(
+                    'contentobject_id',
+                    $query->createPositionalParameter($contentId, ParameterType::INTEGER)
+                )
+            )
+            ->andWhere(
+                $query->expr()->eq(
+                    'contentobject_version',
+                    $query->createPositionalParameter($versionNo, ParameterType::INTEGER)
+                )
+            )
+            ->andWhere(
+                $query->expr()->eq(
+                    'from_node_id',
+                    $query->createPositionalParameter(
+                        self::NODE_ASSIGNMENT_FROM_NODE_ID_EXPONENTIAL_DRAFT,
+                        ParameterType::INTEGER
+                    )
+                )
+            );
+
+        return (int)$query->execute()->fetchColumn() > 0;
+    }
+
     public function deleteNodeAssignment(int $contentId, ?int $versionNo = null): void
     {
         $query = $this->connection->createQueryBuilder();
