@@ -257,6 +257,15 @@ final class ExceptionConversion extends Gateway
         }
     }
 
+    public function isDraftMadeInExponential(int $contentId, int $versionNo): bool
+    {
+        try {
+            return $this->innerGateway->isDraftMadeInExponential($contentId, $versionNo);
+        } catch (DBALException | PDOException $e) {
+            throw DatabaseException::wrap($e);
+        }
+    }
+
     public function deleteNodeAssignment(int $contentId, ?int $versionNo = null): void
     {
         try {

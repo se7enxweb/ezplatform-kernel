@@ -43,6 +43,7 @@ use eZ\Publish\Core\Base\Exceptions\InvalidArgumentException;
 use eZ\Publish\Core\Base\Exceptions\NotFoundException;
 use eZ\Publish\Core\Base\Exceptions\UnauthorizedException;
 use eZ\Publish\Core\FieldType\FieldTypeRegistry;
+use eZ\Publish\Core\Persistence\ExponentialDraftDetection;
 use eZ\Publish\Core\Repository\Mapper\ContentDomainMapper;
 use eZ\Publish\Core\Repository\Mapper\ContentMapper;
 use eZ\Publish\Core\Repository\Values\Content\Content;
@@ -1609,9 +1610,15 @@ class ContentService implements ContentServiceInterface
 
         // Copying occurs only if:
         // - There is published Version
-        // - Published version is older than the currently published one unless specific translations are provided.
-        if (!$currentVersionInfo->isPublished() ||
-            ($versionInfo->versionNo >= $currentVersionInfo->versionNo && empty($translations))) {
+        // - Published version is older than the currently published one unless specific translations are provided,
+        //   or unless the draft was made in Exponential, which leaves the other languages out until it is published.
+        if (!$currentVersionInfo->isPublished()) {
+            return;
+        }
+        if ($versionInfo->versionNo >= $currentVersionInfo->versionNo
+            && empty($translations)
+            && !$this->isDraftMadeInExponential($versionInfo)
+        ) {
             return;
         }
 
@@ -1694,6 +1701,14 @@ class ContentService implements ContentServiceInterface
         }
 
         $this->internalUpdateContent($versionInfo, $updateStruct, null, true);
+    }
+
+    private function isDraftMadeInExponential(APIVersionInfo $versionInfo): bool
+    {
+        $locationHandler = $this->persistenceHandler->locationHandler();
+
+        return $locationHandler instanceof ExponentialDraftDetection
+            && $locationHandler->isDraftMadeInExponential((int)$versionInfo->contentInfo->id, (int)$versionInfo->versionNo);
     }
 
     protected function fieldValuesAreEqual(FieldType $fieldType, Value $value1, Value $value2): bool
