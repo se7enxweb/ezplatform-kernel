@@ -21,7 +21,7 @@ jobs:
                     - {line: '3.3', repo: ezplatform-kernel, branch: bookmarks-of-system-pages-1.3.x}
         steps:
             - uses: actions/checkout@v4
-              with: {repository: 'se7enxweb/${{ matrix.repo }}', ref: '${{ matrix.branch }}', fetch-depth: 2, path: package}
+              with: {repository: 'se7enxweb/${{ matrix.repo }}', ref: '${{ matrix.branch }}', fetch-depth: 3, path: package}
             - uses: shivammathur/setup-php@v2
               with:
                   php-version: '8.0'
@@ -50,7 +50,7 @@ jobs:
                   echo 'cd project; p=vendor/se7enxweb/ezplatform-kernel; B=eZ/Publish/Core/Persistence/Legacy/Bookmark; cp -r ../package/$B/. $p/$B/; T="vendor/bin/phpunit -c $p/phpunit-integration-legacy.xml --bootstrap $p/tests/project-bootstrap.php --colors=never --verbose"' > ../env.sh
             - name: Before the change, the list stops with "not found"
               run: |
-                  git -C package checkout -q HEAD~1 -- eZ/Publish/Core/Persistence
+                  git -C package checkout -q HEAD~2 -- eZ/Publish/Core/Persistence
                   source env.sh; $T --filter 'BookmarkServiceTest::testLoadBookmarks' | tee ../before.txt || true
                   grep -q "Errors: 1" ../before.txt; grep -q "NotFoundException" ../before.txt
             - name: With the change
