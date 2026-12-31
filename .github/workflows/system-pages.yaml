@@ -1,0 +1,61 @@
+name: Bookmarks of system pages
+on:
+    push:
+        branches: [bookmarks-of-system-pages-check]
+permissions:
+    contents: read
+env:
+    COMPOSER_NO_INTERACTION: 1
+    COMPOSER_IGNORE_PLATFORM_REQ: php+
+    COMPOSER_NO_SECURITY_BLOCKING: 1
+jobs:
+    check:
+        name: Line ${{ matrix.line }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 40
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - {line: '2.5', repo: ezpublish-kernel, branch: bookmarks-of-system-pages-7.5}
+                    - {line: '3.3', repo: ezplatform-kernel, branch: bookmarks-of-system-pages-1.3.x}
+        steps:
+            - uses: actions/checkout@v4
+              with: {repository: 'se7enxweb/${{ matrix.repo }}', ref: '${{ matrix.branch }}', fetch-depth: 2, path: package}
+            - uses: shivammathur/setup-php@v2
+              with:
+                  php-version: '8.0'
+                  coverage: none
+                  extensions: gd, curl, intl, xsl, mbstring, zip, pdo_sqlite, sqlite3, fileinfo
+                  ini-values: memory_limit=-1
+                  tools: composer:v2
+            - name: Line 2.5
+              if: matrix.line == '2.5'
+              working-directory: package
+              run: |
+                  composer config -g github-oauth.github.com "${{ github.token }}"
+                  php -r '$j = json_decode(file_get_contents("composer.json"), true); unset($j["config"]["platform"], $j["require-dev"]["friendsofphp/php-cs-fixer"], $j["require-dev"]["ezsystems/ezplatform-code-style"], $j["require-dev"]["ezsystems/behatbundle"]); file_put_contents("composer.json", json_encode($j, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));'
+                  composer update --no-progress
+                  echo 'cd package; T="vendor/bin/phpunit -c phpunit-integration-legacy.xml --verbose"' > ../env.sh
+            - name: Line 3.3
+              if: matrix.line == '3.3'
+              run: |
+                  composer config -g github-oauth.github.com "${{ github.token }}"
+                  composer create-project --no-install --no-scripts --no-progress "se7enxweb/exponential-platform-legacy:~3.3.0" project
+                  cd project
+                  composer config repositories.package '{"type":"path","url":"../package","options":{"symlink":false,"versions":{"se7enxweb/ezplatform-kernel":"1.3.9999"}}}'
+                  composer require --dev --no-update "matthiasnoback/symfony-dependency-injection-test:^4.1" "league/flysystem-memory:^1.0" "jenner/simple_fork:^1.2" "phpunit/phpunit:^8.5"
+                  composer update --no-scripts --no-progress
+                  composer show se7enxweb/ezplatform-kernel | grep -F '1.3.9999'
+                  echo 'cd project; p=vendor/se7enxweb/ezplatform-kernel; B=eZ/Publish/Core/Persistence/Legacy/Bookmark; cp -r ../package/$B/. $p/$B/; T="vendor/bin/phpunit -c $p/phpunit-integration-legacy.xml --bootstrap $p/tests/project-bootstrap.php --colors=never --verbose"' > ../env.sh
+            - name: Before the change, the list stops with "not found"
+              run: |
+                  git -C package checkout -q HEAD~1 -- eZ/Publish/Core/Persistence
+                  source env.sh; $T --filter 'BookmarkServiceTest::testLoadBookmarks' | tee ../before.txt || true
+                  grep -q "Errors: 1" ../before.txt; grep -q "NotFoundException" ../before.txt
+            - name: With the change
+              if: '!cancelled()'
+              run: |
+                  git -C package checkout -q HEAD -- eZ
+                  source env.sh; $T --filter 'BookmarkServiceTest' | tee ../after.txt
+                  grep -q "^OK" ../after.txt
