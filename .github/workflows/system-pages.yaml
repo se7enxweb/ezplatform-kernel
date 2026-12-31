@@ -7,7 +7,6 @@ permissions:
 env:
     COMPOSER_NO_INTERACTION: 1
     COMPOSER_IGNORE_PLATFORM_REQ: php+
-    COMPOSER_NO_SECURITY_BLOCKING: 1
 jobs:
     check:
         name: Line ${{ matrix.line }}
