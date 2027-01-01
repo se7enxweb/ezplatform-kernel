@@ -13,6 +13,7 @@ use Doctrine\DBAL\Query\QueryBuilder;
 use eZ\Publish\API\Repository\Values\Content\Query\Criterion;
 use eZ\Publish\API\Repository\Values\Content\VersionInfo;
 use eZ\Publish\Core\Persistence\Legacy\Content\Gateway as ContentGateway;
+use eZ\Publish\Core\Persistence\Legacy\Content\Language\ExtraLanguage\LanguageSet;
 use eZ\Publish\Core\Persistence\Legacy\Content\Location\Gateway as LocationGateway;
 use eZ\Publish\Core\Search\Legacy\Content\Common\Gateway\CriteriaConverter;
 use eZ\Publish\Core\Search\Legacy\Content\Common\Gateway\SortClauseConverter;
@@ -112,7 +113,8 @@ final class DoctrineDatabase extends Gateway
         }
 
         foreach ($languageSettings['languages'] as $languageCode) {
-            $mask |= $this->languageHandler->loadByLanguageCode($languageCode)->id;
+            $languageId = (int)$this->languageHandler->loadByLanguageCode($languageCode)->id;
+            $mask |= LanguageSet::isExtraId($languageId) ? 0 : $languageId;
         }
 
         return $mask;
