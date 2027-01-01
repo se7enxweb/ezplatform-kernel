@@ -85,6 +85,35 @@ jobs:
                   php ../package/.github/scripts/phpunit-skipped.php integration.log || true
                   php ../package/.github/scripts/phpunit-result.php integration.xml
 
+            # A plain checkout of Exponential and the one package its kernel starts with. This comes last, because these
+            # tests drop every table of the database.
+            - name: Get Exponential 6
+              if: ${{ !cancelled() && matrix.tests }}
+              uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+              with:
+                  persist-credentials: false
+                  repository: se7enxweb/exponential
+                  ref: main
+                  path: exponential
+
+            - name: Get the package the kernel of Exponential 6 starts with
+              if: ${{ !cancelled() && matrix.tests }}
+              run: |
+                  mkdir packages
+                  cd packages
+                  echo '{}' > composer.json
+                  composer require --no-progress "se7enxweb/expcomponents-base:^1.9.6"
+                  mv vendor ../exponential/vendor
+
+            - name: Share the database with Exponential 6
+              if: ${{ !cancelled() && matrix.tests }}
+              working-directory: project
+              env:
+                  EXPONENTIAL_DIR: ${{ github.workspace }}/exponential
+              run: |
+                  package=vendor/se7enxweb/ezplatform-kernel
+                  vendor/bin/phpunit -c $package/phpunit-integration-shared-database.xml --bootstrap $package/tests/project-bootstrap.php --colors=never
+
     # The same integration suite on the databases of this line, PostgreSQL in its oldest and newest version.
     databases:
         name: Integration ${{ matrix.database.name }} (PHP ${{ matrix.php }})
@@ -187,3 +216,32 @@ jobs:
               run: |
                   package=vendor/se7enxweb/ezplatform-kernel
                   vendor/bin/phpunit -c $package/phpunit.xml --bootstrap $package/tests/project-bootstrap.php --colors=never $package/eZ/Publish/Core/Persistence/Legacy/Tests/Filter/Gateway/Content/Doctrine/DoctrineGatewayTest.php
+
+            # A plain checkout of Exponential and the one package its kernel starts with. This comes last, because these
+            # tests drop every table of the database.
+            - name: Get Exponential 6
+              if: ${{ !cancelled() }}
+              uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+              with:
+                  persist-credentials: false
+                  repository: se7enxweb/exponential
+                  ref: main
+                  path: exponential
+
+            - name: Get the package the kernel of Exponential 6 starts with
+              if: ${{ !cancelled() }}
+              run: |
+                  mkdir packages
+                  cd packages
+                  echo '{}' > composer.json
+                  composer require --no-progress "se7enxweb/expcomponents-base:^1.9.6"
+                  mv vendor ../exponential/vendor
+
+            - name: Share the database with Exponential 6
+              if: ${{ !cancelled() }}
+              working-directory: project
+              env:
+                  EXPONENTIAL_DIR: ${{ github.workspace }}/exponential
+              run: |
+                  package=vendor/se7enxweb/ezplatform-kernel
+                  vendor/bin/phpunit -c $package/phpunit-integration-shared-database.xml --bootstrap $package/tests/project-bootstrap.php --colors=never

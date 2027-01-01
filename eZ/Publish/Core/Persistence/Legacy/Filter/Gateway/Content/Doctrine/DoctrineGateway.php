@@ -17,6 +17,7 @@ use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Query\QueryBuilder;
 use eZ\Publish\Core\Base\Exceptions\DatabaseException;
 use eZ\Publish\Core\Persistence\Legacy\Content\Gateway as ContentGateway;
+use eZ\Publish\Core\Persistence\Legacy\Content\Language\ExtraLanguage\ExtraLanguages;
 use eZ\Publish\Core\Persistence\Legacy\Content\Location\Gateway as LocationGateway;
 use eZ\Publish\Core\Persistence\Legacy\Filter\Gateway\Gateway;
 use eZ\Publish\SPI\Persistence\Content\ContentInfo;
@@ -70,14 +71,21 @@ final class DoctrineGateway implements Gateway
     /** @var \eZ\Publish\SPI\Persistence\Filter\SortClauseVisitor */
     private $sortClauseVisitor;
 
+    /**
+     * @var \eZ\Publish\Core\Persistence\Legacy\Content\Language\ExtraLanguage\ExtraLanguages|null
+     */
+    private $extraLanguages;
+
     public function __construct(
         Connection $connection,
         CriterionVisitor $criterionVisitor,
-        SortClauseVisitor $sortClauseVisitor
+        SortClauseVisitor $sortClauseVisitor,
+        ?ExtraLanguages $extraLanguages = null
     ) {
         $this->connection = $connection;
         $this->criterionVisitor = $criterionVisitor;
         $this->sortClauseVisitor = $sortClauseVisitor;
+        $this->extraLanguages = $extraLanguages;
     }
 
     private function getDatabasePlatform(): AbstractPlatform
@@ -111,6 +119,10 @@ final class DoctrineGateway implements Gateway
         // get additional data for the same query constraints
         $names = $this->bulkFetchVersionNames(clone $query);
         $fieldValues = $this->bulkFetchFieldValues(clone $query);
+        $extraTranslations = $this->extraLanguages === null ? [] : $this->extraLanguages->loadContentTranslations(array_map(
+            'intval',
+            array_unique(array_merge(array_column($names, 'content_id'), array_column($fieldValues, 'content_id')))
+        ));
 
         // wrap query to avoid duplicate entries for multiple Locations
         $wrappedQuery = $this->wrapMainQuery($query);
@@ -133,6 +145,10 @@ final class DoctrineGateway implements Gateway
                 $contentId,
                 $versionNo
             );
+            if (isset($extraTranslations[$contentId][$versionNo])) {
+                $row['content_version_names'] += $extraTranslations[$contentId][$versionNo]['names'];
+                $row['content_version_extra_languages'] = $extraTranslations[$contentId][$versionNo];
+            }
 
             yield $row;
         }

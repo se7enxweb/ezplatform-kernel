@@ -24,6 +24,7 @@ services:
             $cachePool: '@ezpublish.cache_pool'
             $environment: "%kernel.environment%"
             $repositoryConfigurationProvider: '@ezpublish.api.repository_configuration_provider'
+            $extraLanguagesSupport: '@ezpublish.persistence.legacy.extra_languages_support'
         tags:
             - { name: console.command }
 
@@ -42,5 +43,13 @@ services:
     EzSystems\PlatformInstallerBundle\Command\RepairSqliteKeysCommand:
         arguments:
             $keyRepair: '@EzSystems\PlatformInstallerBundle\Sqlite\KeyRepair'
+        tags:
+            - { name: console.command }
+
+    EzSystems\PlatformInstallerBundle\Command\PrepareLanguagesCommand:
+        arguments:
+            $connection: "@ezpublish.persistence.connection"
+            $schemaBuilder: '@EzSystems\DoctrineSchema\API\Builder\SchemaBuilder'
+            $extraLanguagesSupport: '@ezpublish.persistence.legacy.extra_languages_support'
         tags:
             - { name: console.command }

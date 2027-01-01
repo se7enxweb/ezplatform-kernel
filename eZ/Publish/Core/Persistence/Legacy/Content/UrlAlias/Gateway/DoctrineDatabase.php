@@ -204,7 +204,9 @@ final class DoctrineDatabase extends Gateway
             ->setMaxResults(
                 $limit
             )
-            ->setFirstResult($offset);
+            ->setFirstResult($offset)
+            ->orderBy('parent')
+            ->addOrderBy('text_md5');
 
         if (isset($languageCode)) {
             $query->andWhere(
@@ -247,7 +249,7 @@ final class DoctrineDatabase extends Gateway
 
         $row = $statement->fetch(FetchMode::ASSOCIATIVE);
 
-        return strlen($row['text']) == 0 && $row['parent'] == 0;
+        return $row !== false && strlen($row['text']) == 0 && $row['parent'] == 0;
     }
 
     public function cleanupAfterPublish(

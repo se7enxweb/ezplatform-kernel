@@ -8,6 +8,7 @@ namespace eZ\Publish\Core\Persistence\Legacy\Content;
 
 use Exception;
 use eZ\Publish\Core\Base\Exceptions\NotFoundException as NotFound;
+use eZ\Publish\Core\Persistence\Legacy\Content\Language\ExtraLanguage\ExtraLanguages;
 use eZ\Publish\Core\Persistence\Legacy\Content\Location\Gateway as LocationGateway;
 use eZ\Publish\Core\Persistence\Legacy\Content\UrlAlias\Gateway as UrlAliasGateway;
 use eZ\Publish\Core\Persistence\Legacy\Content\UrlAlias\SlugConverter;
@@ -94,6 +95,11 @@ class Handler implements BaseContentHandler
     private $logger;
 
     /**
+     * @var \eZ\Publish\Core\Persistence\Legacy\Content\Language\ExtraLanguage\ExtraLanguages|null
+     */
+    private $extraLanguages;
+
+    /**
      * Creates a new content handler.
      *
      * @param \eZ\Publish\Core\Persistence\Legacy\Content\Gateway $contentGateway
@@ -116,8 +122,10 @@ class Handler implements BaseContentHandler
         ContentTypeHandler $contentTypeHandler,
         TreeHandler $treeHandler,
         LanguageHandler $languageHandler,
-        LoggerInterface $logger = null
+        ?LoggerInterface $logger = null,
+        ?ExtraLanguages $extraLanguages = null
     ) {
+        $this->extraLanguages = $extraLanguages;
         $this->contentGateway = $contentGateway;
         $this->locationGateway = $locationGateway;
         $this->mapper = $mapper;
@@ -160,8 +168,14 @@ class Handler implements BaseContentHandler
      *
      * @return \eZ\Publish\SPI\Persistence\Content Content value object
      */
-    protected function internalCreate(CreateStruct $struct, $versionNo = 1)
-    {
+    protected function internalCreate(
+        CreateStruct $struct,
+        $versionNo = 1
+    ) {
+        $this->requireMainLanguage(
+            '$struct',
+            (int)(!empty($struct->mainLanguageId) ? $struct->mainLanguageId : $struct->initialLanguageId)
+        );
         $content = new Content();
 
         $content->fields = $struct->fields;
@@ -169,7 +183,7 @@ class Handler implements BaseContentHandler
 
         $content->versionInfo->contentInfo->id = $this->contentGateway->insertContentObject($struct, $versionNo);
         $content->versionInfo->id = $this->contentGateway->insertVersion(
-            $content->versionInfo,
+            $this->getStoredVersionInfo($content->versionInfo),
             $struct->fields
         );
 
@@ -186,6 +200,8 @@ class Handler implements BaseContentHandler
                 LocationGateway::NODE_ASSIGNMENT_OP_CODE_CREATE
             );
         }
+
+        $this->saveExtraLanguages($content->versionInfo);
 
         // Create names
         foreach ($content->versionInfo->names as $language => $name) {
@@ -278,7 +294,7 @@ class Handler implements BaseContentHandler
             $languageCode
         );
         $content->versionInfo->id = $this->contentGateway->insertVersion(
-            $content->versionInfo,
+            $this->getStoredVersionInfo($content->versionInfo),
             $content->fields
         );
 
@@ -308,6 +324,8 @@ class Handler implements BaseContentHandler
                 )
             );
         }
+
+        $this->saveExtraLanguages($content->versionInfo);
 
         // Create content names for new version
         foreach ($content->versionInfo->names as $language => $name) {
@@ -565,8 +583,13 @@ class Handler implements BaseContentHandler
      *
      * @return \eZ\Publish\SPI\Persistence\Content\ContentInfo
      */
-    public function updateMetadata($contentId, MetadataUpdateStruct $content)
-    {
+    public function updateMetadata(
+        $contentId,
+        MetadataUpdateStruct $content
+    ) {
+        if (!empty($content->mainLanguageId)) {
+            $this->requireMainLanguage('$metadataUpdateStruct', (int)$content->mainLanguageId);
+        }
         $this->contentGateway->updateContent($contentId, $content);
         $this->updatePathIdentificationString($contentId, $content);
 
@@ -621,7 +644,7 @@ class Handler implements BaseContentHandler
     public function updateContent($contentId, $versionNo, UpdateStruct $updateStruct)
     {
         $content = $this->load($contentId, $versionNo);
-        $this->contentGateway->updateVersion($contentId, $versionNo, $updateStruct);
+        $this->updateVersion($contentId, $versionNo, $content->versionInfo, $updateStruct);
         $contentType = $this->contentTypeHandler->load($content->versionInfo->contentInfo->contentTypeId);
         $this->fieldHandler->updateFields($content, $updateStruct, $contentType);
         foreach ($updateStruct->name as $language => $name) {
@@ -688,6 +711,9 @@ class Handler implements BaseContentHandler
 
         $this->contentGateway->deleteRelations($contentId, $versionNo);
         $this->contentGateway->deleteVersions($contentId, $versionNo);
+        if ($this->extraLanguages !== null) {
+            $this->extraLanguages->deleteContentTranslations((int)$contentId, (int)$versionNo);
+        }
         $this->contentGateway->deleteNames($contentId, $versionNo);
     }
 
@@ -752,9 +778,10 @@ class Handler implements BaseContentHandler
                 $versionContent->versionInfo->creatorId = $createStruct->ownerId;
 
                 $versionContent->versionInfo->id = $this->contentGateway->insertVersion(
-                    $versionContent->versionInfo,
+                    $this->getStoredVersionInfo($versionContent->versionInfo),
                     $versionContent->fields
                 );
+                $this->saveExtraLanguages($versionContent->versionInfo);
 
                 $this->fieldHandler->createNewFields($versionContent, $contentType);
 
@@ -886,6 +913,12 @@ class Handler implements BaseContentHandler
             $languageCode
         );
         $this->contentGateway->deleteTranslationFromContent($contentId, $languageCode);
+        if ($this->extraLanguages !== null && $this->extraLanguages->deleteContentTranslation((int)$contentId, $languageCode) === true) {
+            $this->contentGateway->updateContent(
+                (int)$contentId,
+                new MetadataUpdateStruct(['modificationDate' => time()])
+            );
+        }
     }
 
     /**
@@ -904,6 +937,9 @@ class Handler implements BaseContentHandler
             $versionNo,
             $languageCode
         );
+        if ($this->extraLanguages !== null) {
+            $this->extraLanguages->deleteContentTranslation((int)$contentId, $languageCode, (int)$versionNo);
+        }
 
         // get all [languageCode => name] entries except the removed Translation
         $names = array_filter(
@@ -959,5 +995,79 @@ class Handler implements BaseContentHandler
         }
 
         return $versionInfoListById;
+    }
+
+    private function requireMainLanguage(
+        string $argumentName,
+        int $languageId
+    ): void {
+        if ($this->extraLanguages !== null) {
+            $this->extraLanguages->requireMainLanguage($argumentName, 'content item', $languageId);
+        }
+    }
+
+    /**
+     * The version as its own table takes it. The column for the language it was made for holds only languages with a bit:
+     * for another one it gets the main language, as in Exponential, and saveExtraLanguages() saves the language itself.
+     */
+    private function getStoredVersionInfo(VersionInfo $versionInfo): VersionInfo
+    {
+        if ($this->extraLanguages === null || $this->extraLanguages->isExtraLanguage($versionInfo->initialLanguageCode) !== true) {
+            return $versionInfo;
+        }
+
+        $stored = clone $versionInfo;
+        $stored->initialLanguageCode = $versionInfo->contentInfo->mainLanguageCode;
+
+        return $stored;
+    }
+
+    private function saveExtraLanguages(VersionInfo $versionInfo): void
+    {
+        if ($this->extraLanguages !== null) {
+            $this->extraLanguages->saveContentTranslations(
+                $versionInfo->contentInfo->id,
+                $versionInfo->versionNo,
+                $versionInfo->languageCodes,
+                $versionInfo->initialLanguageCode
+            );
+        }
+    }
+
+    /**
+     * @param VersionInfo $versionInfo as it was before
+     */
+    private function updateVersion(
+        int $contentId,
+        int $versionNo,
+        VersionInfo $versionInfo,
+        UpdateStruct $updateStruct
+    ): void {
+        if ($this->extraLanguages === null || $this->extraLanguages->isEnabled() !== true) {
+            $this->contentGateway->updateVersion($contentId, $versionNo, $updateStruct);
+
+            return;
+        }
+
+        $initialLanguageCode = $this->languageHandler->load($updateStruct->initialLanguageId)->languageCode;
+        $stored = $updateStruct;
+        if ($this->extraLanguages->isExtraLanguage($initialLanguageCode)) {
+            $stored = clone $updateStruct;
+            $stored->initialLanguageId = $this->languageHandler->loadByLanguageCode(
+                $versionInfo->contentInfo->mainLanguageCode
+            )->id;
+        }
+        $this->contentGateway->updateVersion($contentId, $versionNo, $stored);
+
+        $languageCodes = $versionInfo->languageCodes;
+        foreach ($updateStruct->fields as $field) {
+            $languageCodes[] = $field->languageCode;
+        }
+        $this->extraLanguages->saveContentTranslations(
+            $contentId,
+            $versionNo,
+            $languageCodes,
+            $initialLanguageCode
+        );
     }
 }

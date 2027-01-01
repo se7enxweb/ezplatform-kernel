@@ -10,6 +10,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Query\QueryBuilder;
 use eZ\Publish\API\Repository\Exceptions\NotImplementedException;
+use eZ\Publish\Core\Persistence\Legacy\Content\Language\ExtraLanguage\LanguageSet;
 use eZ\Publish\Core\Search\Legacy\Content\Common\Gateway\CriterionHandler;
 use eZ\Publish\SPI\Persistence\Content\Language\Handler as LanguageHandler;
 use eZ\Publish\SPI\Persistence\Content\Type\Handler as ContentTypeHandler;
@@ -88,10 +89,14 @@ abstract class FieldBase extends CriterionHandler
             $index = count($languageSettings['languages']) - 1,
             $multiplier = 2;
             $index >= 0;
-            $index--, $multiplier *= 2
+            --$index
         ) {
-            $languageId = $this->languageHandler
+            $languageId = (int)$this->languageHandler
                 ->loadByLanguageCode($languageSettings['languages'][$index])->id;
+            // It has no bit that could be compared, and takes no place in the order of those that have one
+            if (LanguageSet::isExtraId($languageId)) {
+                continue;
+            }
 
             $addToLeftSide = $this->dbPlatform->getBitAndComparisonExpression(
                 sprintf(
@@ -124,6 +129,7 @@ abstract class FieldBase extends CriterionHandler
 
             $leftSide = "$leftSide + ($addToLeftSide)";
             $rightSide = "$rightSide + ($addToRightSide)";
+            $multiplier *= 2;
         }
 
         return $expr->andX(

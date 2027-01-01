@@ -42,6 +42,7 @@ services:
     eZ\Publish\Core\Persistence\Legacy\Filter\Gateway\Content\Doctrine\DoctrineGateway:
         arguments:
             $connection: '@ezpublish.persistence.connection'
+            $extraLanguages: '@ezpublish.persistence.legacy.language.extra_languages'
 
     eZ\Publish\Core\Persistence\Legacy\Filter\Handler\ContentFilteringHandler:
         arguments:

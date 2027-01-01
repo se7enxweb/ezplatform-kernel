@@ -11,6 +11,7 @@ services:
             - "@ezpublish.spi.persistence.legacy.language.handler"
             - '@ezpublish.spi.persistence.legacy.content_type.handler'
             - '@Symfony\Contracts\EventDispatcher\EventDispatcherInterface'
+            - '@ezpublish.persistence.legacy.language.extra_languages'
 
     Ibexa\Core\Persistence\Legacy\Content\Mapper\ResolveVirtualFieldSubscriber:
         arguments:
@@ -57,6 +58,7 @@ services:
             - "@ezpublish.persistence.legacy.content.gateway"
             - "@ezpublish.persistence.legacy.content.mapper"
             - "@ezpublish.persistence.legacy.field_handler"
+            - '@ezpublish.persistence.legacy.language.extra_languages'
 
     ezpublish.spi.persistence.legacy.content.handler:
         class: eZ\Publish\Core\Persistence\Legacy\Content\Handler
@@ -71,4 +73,5 @@ services:
             - "@ezpublish.persistence.legacy.tree_handler"
             - "@ezpublish.spi.persistence.legacy.language.handler"
             - "@logger"
+            - '@ezpublish.persistence.legacy.language.extra_languages'
         lazy: true
